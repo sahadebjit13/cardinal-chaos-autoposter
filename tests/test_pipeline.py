@@ -8,8 +8,10 @@ from unittest.mock import MagicMock, patch
 
 from PIL import Image
 
-from src.agent import CarouselSlide, PostPackage
-from src.config import BrandConfig, FeedConfig, InstagramConfig, load_settings
+from google.genai import errors as genai_errors
+
+from src.agent import CarouselSlide, GamingNewsAgent, PostPackage
+from src.config import AIConfig, BrandConfig, FeedConfig, InstagramConfig, PostingConfig, load_settings
 from src.instagram import InstagramPublisher
 from src.news_fetcher import NewsArticle, fetch_recent_news
 from src.renderer import CANVAS_H, CANVAS_W, PostRenderer
@@ -182,3 +184,23 @@ def test_settings_yaml_loads_cleanly():
     settings = load_settings(Path("config/settings.yaml"))
     assert settings.brand.handle == "@cardinalchaos.gg"
     assert len(settings.feeds) >= 5
+
+
+def test_agent_falls_back_on_503(monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "test_key")
+    agent = GamingNewsAgent(AIConfig(model="gemini-3.5-flash-lite"), BrandConfig(), PostingConfig())
+
+    calls: list[str] = []
+
+    def fake_generate_content(*, model, contents, config):
+        calls.append(model)
+        if model == "gemini-3.5-flash-lite":
+            raise genai_errors.ServerError(503, {"error": {"code": 503, "message": "busy"}}, None)
+        resp = MagicMock()
+        resp.text = '{"selected_index": 0, "reason": "ok"}'
+        return resp
+
+    monkeypatch.setattr(agent.client.models, "generate_content", fake_generate_content)
+    res = agent._call_json("hello")
+    assert res == {"selected_index": 0, "reason": "ok"}
+    assert calls == ["gemini-3.5-flash-lite", "gemini-3.5-flash"]

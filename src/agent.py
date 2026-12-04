@@ -9,6 +9,7 @@ import os
 from typing import Literal
 
 from google import genai
+from google.genai import errors as genai_errors
 from google.genai import types
 
 from src.config import AIConfig, BrandConfig, PostingConfig
@@ -74,16 +75,41 @@ class GamingNewsAgent:
         self.client = genai.Client(api_key=api_key)
 
     def _call_json(self, prompt: str) -> dict:
-        response = self.client.models.generate_content(
-            model=self.ai_config.model,
-            contents=prompt,
-            config=types.GenerateContentConfig(
-                temperature=self.ai_config.temperature,
-                response_mime_type="application/json",
-            ),
-        )
-        raw = response.text or "{}"
-        return json.loads(_strip_json_fences(raw))
+        fallback_models = [
+            self.ai_config.model,
+            "gemini-3.5-flash",
+            "gemini-3.6-flash",
+            "gemini-3.7-flash",
+        ]
+        # Deduplicate preserving order
+        models_to_try = list(dict.fromkeys(fallback_models))
+        last_exc: Exception | None = None
+
+        for model_name in models_to_try:
+            try:
+                response = self.client.models.generate_content(
+                    model=model_name,
+                    contents=prompt,
+                    config=types.GenerateContentConfig(
+                        temperature=self.ai_config.temperature,
+                        response_mime_type="application/json",
+                    ),
+                )
+                raw = response.text or "{}"
+                return json.loads(_strip_json_fences(raw))
+            except genai_errors.APIError as exc:
+                last_exc = exc
+                if exc.code in (429, 500, 503, 504):
+                    logger.warning(
+                        "Model %s returned %s; trying next fallback model...",
+                        model_name,
+                        exc.code,
+                    )
+                    continue
+                raise
+
+        assert last_exc is not None
+        raise last_exc
 
     def select_best_story(self, candidates: list[NewsArticle]) -> NewsArticle | None:
         """Select the single most newsworthy gaming story for Instagram."""
