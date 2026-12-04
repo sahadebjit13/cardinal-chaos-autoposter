@@ -1,0 +1,98 @@
+name: Gaming News Instagram Autoposter
+
+on:
+  schedule:
+    # Runs every 30 minutes (UTC)
+    - cron: "*/30 * * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Render slides & caption without posting to Instagram"
+        required: false
+        default: false
+        type: boolean
+      force:
+        description: "Bypass cooldown and daily post limits"
+        required: false
+        default: false
+        type: boolean
+      format:
+        description: "Force post format"
+        required: false
+        default: "auto"
+        type: choice
+        options:
+          - auto
+          - single
+          - carousel
+
+permissions:
+  contents: write
+
+concurrency:
+  group: instagram-autoposter
+  cancel-in-progress: false
+
+jobs:
+  autopost:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Run Gaming News Autoposter
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          IG_USER_ID: ${{ secrets.IG_USER_ID }}
+          IG_ACCESS_TOKEN: ${{ secrets.IG_ACCESS_TOKEN }}
+          IMAGE_HOST: ${{ secrets.IMAGE_HOST || 'cloudinary' }}
+          CLOUDINARY_CLOUD_NAME: ${{ secrets.CLOUDINARY_CLOUD_NAME }}
+          CLOUDINARY_API_KEY: ${{ secrets.CLOUDINARY_API_KEY }}
+          CLOUDINARY_API_SECRET: ${{ secrets.CLOUDINARY_API_SECRET }}
+          IMGBB_API_KEY: ${{ secrets.IMGBB_API_KEY }}
+        run: |
+          ARGS=""
+          if [ "${{ inputs.dry_run }}" = "true" ]; then
+            ARGS="$ARGS --dry-run"
+          fi
+          if [ "${{ inputs.force }}" = "true" ]; then
+            ARGS="$ARGS --force"
+          fi
+          if [ -n "${{ inputs.format }}" ] && [ "${{ inputs.format }}" != "auto" ]; then
+            ARGS="$ARGS --format ${{ inputs.format }}"
+          fi
+          python -m src.main $ARGS
+
+      - name: Upload generated post preview artifacts
+        if: always() && hashFiles('output/**') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: rendered-post-preview
+          path: output/
+          retention-days: 7
+
+      - name: Commit updated state.json
+        if: inputs.dry_run != true
+        run: |
+          if [ -n "$(git status --porcelain data/state.json)" ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add data/state.json
+            git commit -m "chore: update posted gaming news state [skip ci]"
+            git pull --rebase
+            git push
+          else
+            echo "No state changes to commit."
+          fi

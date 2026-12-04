@@ -1,0 +1,184 @@
+"""Unit tests for the Gaming News -> Instagram autoposter pipeline."""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+from PIL import Image
+
+from src.agent import CarouselSlide, PostPackage
+from src.config import BrandConfig, FeedConfig, InstagramConfig, load_settings
+from src.instagram import InstagramPublisher
+from src.news_fetcher import NewsArticle, fetch_recent_news
+from src.renderer import CANVAS_H, CANVAS_W, PostRenderer
+from src.state_manager import StateManager, normalize_url, title_similarity
+
+
+def test_url_normalization_and_title_similarity():
+    u1 = "https://www.ign.com/articles/gta-6-trailer-2/?utm_source=rss&ref=home"
+    u2 = "https://www.ign.com/articles/gta-6-trailer-2"
+    assert normalize_url(u1) == normalize_url(u2)
+
+    sim = title_similarity(
+        "Grand Theft Auto 6 Release Date Confirmed for Fall 2026",
+        "GTA 6 Release Date Confirmed for Fall 2026 by Rockstar",
+    )
+    assert sim > 0.4
+
+
+def test_state_manager_dedup_and_rate_limits(tmp_path: Path):
+    state_path = tmp_path / "state.json"
+    state = StateManager.load(state_path)
+    now = datetime(2026, 12, 4, 12, 0, tzinfo=timezone.utc)
+
+    allowed, _ = state.can_post_now(max_posts_per_day=4, min_hours_between_posts=2.0, now=now)
+    assert allowed
+
+    state.record_post(
+        url="https://example.com/news/elden-ring-dlc?utm_source=rss",
+        title="Elden Ring Nightreign Expansion Launches This Month",
+        source="IGN",
+        post_format="carousel",
+        instagram_media_id="12345",
+        now=now,
+    )
+    state.save()
+
+    reloaded = StateManager.load(state_path)
+    assert reloaded.is_duplicate("https://example.com/news/elden-ring-dlc", "Different Title")
+    assert reloaded.is_duplicate(
+        "https://other-outlet.com/elden-ring-expansion",
+        "Elden Ring Nightreign Expansion Launches This Month!",
+    )
+
+    allowed_soon, reason = reloaded.can_post_now(
+        max_posts_per_day=4,
+        min_hours_between_posts=2.0,
+        now=now + timedelta(minutes=30),
+    )
+    assert not allowed_soon
+    assert "Cooldown" in reason
+
+    allowed_later, _ = reloaded.can_post_now(
+        max_posts_per_day=4,
+        min_hours_between_posts=2.0,
+        now=now + timedelta(hours=3),
+    )
+    assert allowed_later
+
+
+def test_fetch_recent_news_parses_rss(monkeypatch):
+    sample_rss = b"""<?xml version="1.0" encoding="UTF-8" ?>
+    <rss version="2.0" xmlns:media="http://search.yahoo.com/mrss/">
+      <channel>
+        <title>Test Gaming Feed</title>
+        <item>
+          <title>Witcher 4 Gameplay Reveal Announced</title>
+          <link>https://example.com/witcher-4</link>
+          <description>&lt;p&gt;CD Projekt Red showed a new trailer.&lt;/p&gt;</description>
+          <media:content url="https://example.com/witcher4.jpg" medium="image" />
+        </item>
+      </channel>
+    </rss>"""
+
+    mock_resp = MagicMock()
+    mock_resp.content = sample_rss
+    mock_resp.raise_for_status = MagicMock()
+
+    monkeypatch.setattr("src.news_fetcher.requests.get", lambda *a, **kw: mock_resp)
+    articles = fetch_recent_news([FeedConfig(name="TestIGN", url="https://example.com/rss")], lookback_hours=24)
+
+    assert len(articles) == 1
+    assert articles[0].title == "Witcher 4 Gameplay Reveal Announced"
+    assert articles[0].image_url == "https://example.com/witcher4.jpg"
+    assert "CD Projekt Red" in articles[0].summary
+
+
+def test_renderer_generates_single_and_carousel_jpegs(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr("src.renderer._download_hero_image", lambda url, referer_url=None: None)
+
+    article = NewsArticle(
+        title="Half-Life 3 Officially Revealed by Valve",
+        url="https://example.com/hl3",
+        source="PC Gamer",
+        published_at=datetime.now(timezone.utc),
+        summary="Valve surprises fans with a full reveal trailer.",
+    )
+    pkg = PostPackage(
+        article=article,
+        post_format="carousel",
+        category_tag="BREAKING",
+        headline="Valve Officially Reveals Half-Life 3 With Gameplay Trailer",
+        subheadline="A 20-year wait ends with a surprise showcase and 2027 release window.",
+        slides=[
+            CarouselSlide(title="The Surprise Reveal", body="Valve debuted a 4-minute gameplay trailer powered by Source 2."),
+            CarouselSlide(title="Release Window", body="Launching on Steam with full Steam Deck support next year."),
+        ],
+        caption="It is finally happening.",
+        hashtags=["#HalfLife3", "#Valve", "#GamingNews"],
+    )
+
+    renderer = PostRenderer(BrandConfig())
+    files = renderer.render_post(pkg, tmp_path / "carousel", slug="test")
+    assert len(files) == 3
+    for f in files:
+        assert f.exists()
+        with Image.open(f) as img:
+            assert img.size == (CANVAS_W, CANVAS_H)
+            assert img.format == "JPEG"
+
+    pkg.post_format = "single"
+    pkg.slides = []
+    single_files = renderer.render_post(pkg, tmp_path / "single", slug="single")
+    assert len(single_files) == 1
+
+
+def test_instagram_publisher_single_and_carousel():
+    pub = InstagramPublisher(
+        config=InstagramConfig(container_poll_interval_sec=0, container_poll_timeout_sec=5),
+        ig_user_id="17841400000000",
+        access_token="EAAtest_token",
+    )
+    assert pub.base_url == "https://graph.facebook.com/v21.0"
+
+    ig_login_pub = InstagramPublisher(
+        config=InstagramConfig(container_poll_interval_sec=0, container_poll_timeout_sec=5),
+        ig_user_id="17841400000000",
+        access_token="IGAAtest_token",
+    )
+    assert ig_login_pub.base_url == "https://graph.instagram.com/v21.0"
+
+    with patch.object(pub, "_post") as mock_post, patch.object(pub, "_get") as mock_get:
+        mock_post.side_effect = [
+            {"id": "container_1"},
+            {"id": "published_single_99"},
+        ]
+        mock_get.return_value = {"status_code": "FINISHED"}
+
+        media_id = pub.publish(["https://cdn.example.com/1.jpg"], "Hello gamers!")
+        assert media_id == "published_single_99"
+        assert mock_post.call_count == 2
+
+    with patch.object(pub, "_post") as mock_post, patch.object(pub, "_get") as mock_get:
+        mock_post.side_effect = [
+            {"id": "child_1"},
+            {"id": "child_2"},
+            {"id": "carousel_parent"},
+            {"id": "published_carousel_77"},
+        ]
+        mock_get.return_value = {"status_code": "FINISHED"}
+
+        media_id = pub.publish(
+            ["https://cdn.example.com/1.jpg", "https://cdn.example.com/2.jpg"],
+            "Swipe for more!",
+        )
+        assert media_id == "published_carousel_77"
+        assert mock_post.call_count == 4
+
+
+def test_settings_yaml_loads_cleanly():
+    settings = load_settings(Path("config/settings.yaml"))
+    assert settings.brand.handle == "@cardinalchaos.gg"
+    assert len(settings.feeds) >= 5

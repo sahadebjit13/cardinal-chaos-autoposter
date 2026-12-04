@@ -1,0 +1,53 @@
+brand:
+  name: "CARDINAL CHAOS"
+  handle: "@cardinalchaos.gg"
+  accent_color: "#FF3B5C"
+  secondary_color: "#7C3AED"
+  background_color: "#0D0F17"
+  text_color: "#F8FAFC"
+  muted_color: "#94A3B8"
+  cta_footer: "Follow @cardinalchaos.gg for daily gaming news"
+
+posting:
+  max_posts_per_run: 1
+  max_posts_per_day: 4
+  min_hours_between_posts: 2.0
+  lookback_hours: 24
+  preferred_format: "auto" # "auto", "single", or "carousel"
+  dedup_similarity_threshold: 0.55
+  history_retention_days: 30
+
+ai:
+  model: "gemini-3.5-flash-lite"
+  temperature: 0.4
+  max_candidates_to_evaluate: 15
+  include_hashtags_count: 10
+  tone: "sharp, hype, informative gaming journalism — concise and engaging without clickbait"
+
+instagram:
+  graph_api_version: "v21.0"
+  container_poll_interval_sec: 4
+  container_poll_timeout_sec: 120
+
+feeds:
+  - name: "IGN"
+    url: "https://feeds.feedburner.com/ign/games-all"
+    enabled: true
+  - name: "PC Gamer"
+    url: "https://www.pcgamer.com/rss/"
+    enabled: true
+  - name: "Eurogamer"
+    url: "https://www.eurogamer.net/feed"
+    enabled: true
+  - name: "Gematsu"
+    url: "https://www.gematsu.com/feed"
+    enabled: true
+  - name: "GameSpot"
+    url: "https://www.gamespot.com/feeds/mashup/"
+    enabled: true
+  - name: "Push Square"
+    url: "https://www.pushsquare.com/feeds/latest"
+    enabled: true
+  - name: "Nintendo Life"
+    url: "https://www.nintendolife.com/feeds/latest"
+    enabled: true
