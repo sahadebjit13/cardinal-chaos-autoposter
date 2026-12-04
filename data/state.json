@@ -1,4 +1,14 @@
 {
-  "posted_articles": [],
-  "last_post_at": null
+  "posted_articles": [
+    {
+      "url": "https://www.ign.com/articles/larian-studios-share-new-divinity-details-with-promises-that-it-will-be-even-more-massive-and-interactive-than-baldurs-gate-3",
+      "normalized_url": "https://www.ign.com/articles/larian-studios-share-new-divinity-details-with-promises-that-it-will-be-even-more-massive-and-interactive-than-baldurs-gate-3",
+      "title": "Larian Studios Share New Divinity Details With Promises That It Will Be Even More Massive and Interactive Than Baldur's Gate 3",
+      "source": "IGN",
+      "posted_at": "2026-12-04T01:46:05.556490+00:00",
+      "post_format": "carousel",
+      "instagram_media_id": "18008594238042016"
+    }
+  ],
+  "last_post_at": "2026-12-04T01:46:05.556490+00:00"
 }
