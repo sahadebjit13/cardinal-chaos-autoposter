@@ -13,7 +13,7 @@ from google.genai import errors as genai_errors
 from google.genai import types
 
 from src.config import AIConfig, BrandConfig, PostingConfig
-from src.news_fetcher import NewsArticle, fetch_article_text
+from src.news_fetcher import NewsArticle, fetch_article_details, search_feature_image
 
 logger = logging.getLogger(__name__)
 
@@ -22,6 +22,7 @@ logger = logging.getLogger(__name__)
 class CarouselSlide:
     title: str
     body: str
+    image_url: str | None = None
 
 
 @dataclass
@@ -151,9 +152,18 @@ Return strict JSON:
         article: NewsArticle,
         forced_format: Literal["single", "carousel"] | None = None,
     ) -> PostPackage:
-        """Create the visual headline, optional carousel slides, and Instagram caption."""
-        article_body = fetch_article_text(article.url)
-        context = article_body or article.summary or article.title
+        """Create the visual headline, optional carousel slides with context images, and caption."""
+        details = fetch_article_details(article.url, hero_image_url=article.image_url)
+        context = details.text or article.summary or article.title
+
+        images_section = (
+            "\n".join(
+                f"[{idx}] caption: {img.caption or 'Article screenshot'} | url: {img.url}"
+                for idx, img in enumerate(details.images)
+            )
+            if details.images
+            else "None available in article."
+        )
 
         preferred = forced_format or self.posting_config.preferred_format
         format_instruction = (
@@ -173,6 +183,9 @@ Original Headline: {article.title}
 Article Context:
 {context}
 
+Article Feature Images Available:
+{images_section}
+
 Task: Turn this gaming news story into an Instagram post package.
 Format rule: {format_instruction}
 
@@ -180,7 +193,12 @@ Strict design & copy rules:
 1. "category_tag": 1-2 uppercase words like "BREAKING", "NEW TRAILER", "RELEASE DATE", "PATCH NOTES", "INDUSTRY", "RUMOR", "ESPORTS", "HARDWARE".
 2. "headline": Punchy 6-12 words for the cover image. Must fit cleanly on a visual graphic without wrapping endlessly. No quotes unless quoting someone.
 3. "subheadline": 8-14 words giving the key hook or context for the cover image.
-4. "slides": If "post_format" is "carousel", provide 2 or 3 slides (array of {{"title": "...", "body": "..."}}). Each slide title should be 3-6 words, and body 18-32 crisp words summarizing real facts from the article. If "single", return [].
+4. "slides": If "post_format" is "carousel", provide 2 or 3 slides. Each slide object has:
+   - "title": 3-6 words
+   - "body": 18-32 crisp words summarizing real facts from the article
+   - "article_image_index": integer index from "Article Feature Images Available" above if an image matches this slide's feature/topic, otherwise null (do not reuse the same index across slides).
+   - "image_query": if "article_image_index" is null and the slide specifically discusses a concrete game, character, studio, or hardware (e.g. "Baldur's Gate 3", "PlayStation 5 Pro", "Unreal Engine 5"), provide a short 2-4 word search name; otherwise "".
+   If "post_format" is "single", return [].
 5. "caption": Engaging Instagram caption (40-90 words):
    - Line 1: Scroll-stopping hook.
    - Body: 1-2 short readable paragraphs summarizing what gamers need to know.
@@ -194,7 +212,7 @@ Return strict JSON matching:
   "category_tag": "STRING",
   "headline": "STRING",
   "subheadline": "STRING",
-  "slides": [{{"title": "STRING", "body": "STRING"}}],
+  "slides": [{{"title": "STRING", "body": "STRING", "article_image_index": null, "image_query": "STRING"}}],
   "caption": "STRING",
   "hashtags": ["STRING"]
 }}"""
@@ -207,14 +225,33 @@ Return strict JSON matching:
             fmt = "single"
 
         raw_slides = data.get("slides") or []
-        slides = [
-            CarouselSlide(
-                title=str(s.get("title", "")).strip(),
-                body=str(s.get("body", "")).strip(),
-            )
-            for s in raw_slides[:3]
-            if s.get("title") and s.get("body")
-        ]
+        used_urls: set[str] = {article.image_url} if article.image_url else set()
+        slides: list[CarouselSlide] = []
+
+        for s in raw_slides[:3]:
+            title = str(s.get("title", "")).strip()
+            body = str(s.get("body", "")).strip()
+            if not (title and body):
+                continue
+
+            slide_img_url: str | None = None
+            raw_idx = s.get("article_image_index")
+            if isinstance(raw_idx, int) and 0 <= raw_idx < len(details.images):
+                candidate = details.images[raw_idx].url
+                if candidate not in used_urls:
+                    slide_img_url = candidate
+                    used_urls.add(candidate)
+
+            if slide_img_url is None:
+                query = str(s.get("image_query") or "").strip()
+                if query:
+                    found = search_feature_image(query)
+                    if found and found not in used_urls:
+                        slide_img_url = found
+                        used_urls.add(found)
+
+            slides.append(CarouselSlide(title=title, body=body, image_url=slide_img_url))
+
         if fmt == "carousel" and not slides:
             fmt = "single"
 

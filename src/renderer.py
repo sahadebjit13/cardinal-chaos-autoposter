@@ -57,12 +57,18 @@ def _load_font(candidates: Iterable[str], size: int) -> ImageFont.FreeTypeFont |
 def _download_hero_image(image_url: str | None, referer_url: str | None = None) -> Image.Image | None:
     if not image_url:
         return None
-    headers = {
-        **DEFAULT_HEADERS,
-        "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
-    }
-    if referer_url:
-        headers["Referer"] = referer_url
+    if "wikimedia.org" in image_url.lower():
+        headers = {
+            "User-Agent": "CardinalChaosAutoposter/1.0 (https://github.com)",
+            "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
+        }
+    else:
+        headers = {
+            **DEFAULT_HEADERS,
+            "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
+        }
+        if referer_url:
+            headers["Referer"] = referer_url
     try:
         resp = requests.get(image_url, headers=headers, timeout=15)
         resp.raise_for_status()
@@ -152,6 +158,22 @@ def _draw_pill(
     draw.rounded_rectangle(rect, radius=h // 2, fill=fill)
     draw.text((x0 + pad_x, y0 + pad_y - bbox[1]), text, font=font, fill=text_color)
     return rect
+
+
+def _paste_rounded_image(
+    canvas: Image.Image,
+    photo: Image.Image,
+    box: tuple[int, int, int, int],
+    radius: int = 22,
+) -> None:
+    """Center-crop photo to box size, round corners, and alpha-paste onto RGBA canvas."""
+    x0, y0, x1, y1 = box
+    w, h = x1 - x0, y1 - y0
+    fitted = ImageOps.fit(photo, (w, h), method=Image.Resampling.LANCZOS).convert("RGBA")
+    mask = Image.new("L", (w, h), 0)
+    mask_draw = ImageDraw.Draw(mask)
+    mask_draw.rounded_rectangle((0, 0, w, h), radius=radius, fill=255)
+    canvas.paste(fitted, (x0, y0), mask)
 
 
 def _measure_block_height(
@@ -306,6 +328,7 @@ class PostRenderer:
         hero: Image.Image | None,
         slide_num: int,
         total_slides: int,
+        slide_visual: Image.Image | None = None,
     ) -> Image.Image:
         if hero is not None:
             bg = ImageOps.fit(hero, (CANVAS_W, CANVAS_H), method=Image.Resampling.LANCZOS)
@@ -342,46 +365,106 @@ class PostRenderer:
             align_right=True,
         )
 
-        # Central editorial card
-        card_top = 250
-        card_bottom = CANVAS_H - 220
-        card_rect = (margin_x, card_top, CANVAS_W - margin_x, card_bottom)
-        draw.rounded_rectangle(card_rect, radius=32, fill=(21, 25, 38, 242), outline=(52, 62, 88, 220), width=2)
+        if slide_visual is not None:
+            card_top = 186
+            card_bottom = CANVAS_H - 164
+            card_rect = (margin_x, card_top, CANVAS_W - margin_x, card_bottom)
+            draw.rounded_rectangle(
+                card_rect,
+                radius=32,
+                fill=(21, 25, 38, 242),
+                outline=(52, 62, 88, 220),
+                width=2,
+            )
 
-        # Left vertical accent stripe inside card
-        draw.rounded_rectangle(
-            (margin_x, card_top + 56, margin_x + 10, card_top + 176),
-            radius=5,
-            fill=self.accent_rgb,
-        )
+            img_pad = 28
+            img_x0 = margin_x + img_pad
+            img_y0 = card_top + img_pad
+            img_x1 = CANVAS_W - margin_x - img_pad
+            img_y1 = img_y0 + 430
+            _paste_rounded_image(rgba, slide_visual, (img_x0, img_y0, img_x1, img_y1), radius=22)
+            draw = ImageDraw.Draw(rgba, "RGBA")
+            draw.rounded_rectangle(
+                (img_x0, img_y0, img_x1, img_y1),
+                radius=22,
+                outline=(70, 82, 114, 210),
+                width=2,
+            )
+            _draw_pill(
+                draw,
+                (img_x0 + 18, img_y0 + 18),
+                f"0{slide_num}",
+                _load_font(_BOLD_FONT_CANDIDATES, 24),
+                fill=(*self.accent_rgb, 240),
+                text_color=(255, 255, 255),
+                pad_x=18,
+                pad_y=9,
+            )
 
-        inner_x = margin_x + 56
-        inner_w = (CANVAS_W - margin_x * 2) - 112
+            inner_x = margin_x + 48
+            inner_w = (CANVAS_W - margin_x * 2) - 96
+            curr_y = img_y1 + 36
 
-        # Large watermark number
-        num_font = _load_font(_BOLD_FONT_CANDIDATES, 104)
-        draw.text((inner_x, card_top + 48), f"0{slide_num}", font=num_font, fill=(*self.accent_rgb, 120))
+            title_font = _load_font(_BOLD_FONT_CANDIDATES, 46)
+            title_lines = _wrap_text(draw, slide.title, title_font, inner_w)[:2]
+            for line in title_lines:
+                bbox = draw.textbbox((0, 0), line, font=title_font)
+                draw.text((inner_x, curr_y - bbox[1]), line, font=title_font, fill=self.text_rgb)
+                curr_y += (bbox[3] - bbox[1]) + 12
 
-        # Slide title
-        title_font = _load_font(_BOLD_FONT_CANDIDATES, 54)
-        title_lines = _wrap_text(draw, slide.title, title_font, inner_w)[:3]
-        curr_y = card_top + 205
-        for line in title_lines:
-            bbox = draw.textbbox((0, 0), line, font=title_font)
-            draw.text((inner_x, curr_y - bbox[1]), line, font=title_font, fill=self.text_rgb)
-            curr_y += (bbox[3] - bbox[1]) + 16
+            curr_y += 18
+            draw.rounded_rectangle((inner_x, curr_y, inner_x + 88, curr_y + 6), radius=3, fill=self.secondary_rgb)
+            curr_y += 32
 
-        curr_y += 26
-        draw.rounded_rectangle((inner_x, curr_y, inner_x + 96, curr_y + 7), radius=4, fill=self.secondary_rgb)
-        curr_y += 46
+            body_font = _load_font(_REGULAR_FONT_CANDIDATES, 32)
+            body_lines = _wrap_text(draw, slide.body, body_font, inner_w)[:6]
+            for line in body_lines:
+                bbox = draw.textbbox((0, 0), line, font=body_font)
+                draw.text((inner_x, curr_y - bbox[1]), line, font=body_font, fill=(216, 224, 236))
+                curr_y += (bbox[3] - bbox[1]) + 16
+        else:
+            # Text-focused editorial card (when no feature image is available)
+            card_top = 250
+            card_bottom = CANVAS_H - 220
+            card_rect = (margin_x, card_top, CANVAS_W - margin_x, card_bottom)
+            draw.rounded_rectangle(
+                card_rect,
+                radius=32,
+                fill=(21, 25, 38, 242),
+                outline=(52, 62, 88, 220),
+                width=2,
+            )
 
-        # Slide body
-        body_font = _load_font(_REGULAR_FONT_CANDIDATES, 38)
-        body_lines = _wrap_text(draw, slide.body, body_font, inner_w)[:9]
-        for line in body_lines:
-            bbox = draw.textbbox((0, 0), line, font=body_font)
-            draw.text((inner_x, curr_y - bbox[1]), line, font=body_font, fill=(216, 224, 236))
-            curr_y += (bbox[3] - bbox[1]) + 22
+            draw.rounded_rectangle(
+                (margin_x, card_top + 56, margin_x + 10, card_top + 176),
+                radius=5,
+                fill=self.accent_rgb,
+            )
+
+            inner_x = margin_x + 56
+            inner_w = (CANVAS_W - margin_x * 2) - 112
+
+            num_font = _load_font(_BOLD_FONT_CANDIDATES, 104)
+            draw.text((inner_x, card_top + 48), f"0{slide_num}", font=num_font, fill=(*self.accent_rgb, 120))
+
+            title_font = _load_font(_BOLD_FONT_CANDIDATES, 54)
+            title_lines = _wrap_text(draw, slide.title, title_font, inner_w)[:3]
+            curr_y = card_top + 205
+            for line in title_lines:
+                bbox = draw.textbbox((0, 0), line, font=title_font)
+                draw.text((inner_x, curr_y - bbox[1]), line, font=title_font, fill=self.text_rgb)
+                curr_y += (bbox[3] - bbox[1]) + 16
+
+            curr_y += 26
+            draw.rounded_rectangle((inner_x, curr_y, inner_x + 96, curr_y + 7), radius=4, fill=self.secondary_rgb)
+            curr_y += 46
+
+            body_font = _load_font(_REGULAR_FONT_CANDIDATES, 38)
+            body_lines = _wrap_text(draw, slide.body, body_font, inner_w)[:9]
+            for line in body_lines:
+                bbox = draw.textbbox((0, 0), line, font=body_font)
+                draw.text((inner_x, curr_y - bbox[1]), line, font=body_font, fill=(216, 224, 236))
+                curr_y += (bbox[3] - bbox[1]) + 22
 
         # Footer
         footer_y = CANVAS_H - 96
@@ -419,12 +502,18 @@ class PostRenderer:
 
         if is_carousel:
             for idx, slide in enumerate(package.slides, start=2):
+                slide_visual = (
+                    _download_hero_image(slide.image_url, referer_url=package.article.url)
+                    if slide.image_url
+                    else None
+                )
                 slide_img = self._render_carousel_slide(
                     package=package,
                     slide=slide,
                     hero=hero,
                     slide_num=idx,
                     total_slides=total_slides,
+                    slide_visual=slide_visual,
                 )
                 slide_path = output_dir / f"{prefix}slide_{idx:02d}.jpg"
                 slide_img.save(slide_path, format="JPEG", quality=95, optimize=True)

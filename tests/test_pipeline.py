@@ -13,7 +13,7 @@ from google.genai import errors as genai_errors
 from src.agent import CarouselSlide, GamingNewsAgent, PostPackage
 from src.config import AIConfig, BrandConfig, FeedConfig, InstagramConfig, PostingConfig, load_settings
 from src.instagram import InstagramPublisher
-from src.news_fetcher import NewsArticle, fetch_recent_news
+from src.news_fetcher import NewsArticle, _steam_title_matches, fetch_article_details, fetch_recent_news
 from src.renderer import CANVAS_H, CANVAS_W, PostRenderer
 from src.state_manager import StateManager, normalize_url, title_similarity
 
@@ -204,3 +204,85 @@ def test_agent_falls_back_on_503(monkeypatch):
     res = agent._call_json("hello")
     assert res == {"selected_index": 0, "reason": "ok"}
     assert calls == ["gemini-3.5-flash-lite", "gemini-3.5-flash"]
+
+
+def test_fetch_article_details_extracts_feature_images(monkeypatch):
+    html = """
+    <html><body>
+      <article>
+        <p>First real paragraph describing the huge new combat overhaul coming this fall.</p>
+        <img src="https://cdn.example.com/hero.jpg" alt="Hero cover" />
+        <figure>
+          <img data-src="https://cdn.example.com/combat-ui.jpg" alt="New tactical combat wheel" />
+          <figcaption>Redesigned tactical combat UI</figcaption>
+        </figure>
+        <img src="https://cdn.example.com/site-logo.png" alt="Logo" />
+        <img src="/assets/icon.svg" alt="Icon" />
+      </article>
+    </body></html>
+    """
+    mock_resp = MagicMock()
+    mock_resp.text = html
+    mock_resp.raise_for_status = MagicMock()
+    monkeypatch.setattr("src.news_fetcher.requests.get", lambda *a, **kw: mock_resp)
+
+    details = fetch_article_details(
+        "https://cdn.example.com/news/post-1",
+        hero_image_url="https://cdn.example.com/hero.jpg?w=1200",
+    )
+    assert "combat overhaul" in details.text
+    assert len(details.images) == 1
+    assert details.images[0].url == "https://cdn.example.com/combat-ui.jpg"
+    assert "tactical combat" in details.images[0].caption.lower()
+
+
+def test_renderer_renders_carousel_slide_with_context_image(tmp_path: Path, monkeypatch):
+    fake_photo = Image.new("RGB", (800, 450), color=(45, 110, 210))
+
+    def fake_download(url, referer_url=None):
+        if url == "https://cdn.example.com/feature.jpg":
+            return fake_photo
+        return None
+
+    monkeypatch.setattr("src.renderer._download_hero_image", fake_download)
+
+    article = NewsArticle(
+        title="New RPG Update Adds Co-op Mode",
+        url="https://example.com/rpg-coop",
+        source="IGN",
+        published_at=datetime.now(timezone.utc),
+        summary="Co-op mode detailed.",
+    )
+    pkg = PostPackage(
+        article=article,
+        post_format="carousel",
+        category_tag="PATCH NOTES",
+        headline="Major RPG Update Adds Seamless Four-Player Co-op",
+        subheadline="Drop-in co-op and combat tweaks arrive free this week.",
+        slides=[
+            CarouselSlide(
+                title="Seamless Co-op Mode",
+                body="Up to four friends can join your campaign with scaled loot and cross-play support.",
+                image_url="https://cdn.example.com/feature.jpg",
+            ),
+            CarouselSlide(
+                title="Balance Overhaul",
+                body="Every weapon tree received tuning changes alongside faster loading times on console.",
+                image_url=None,
+            ),
+        ],
+        caption="Ready to squad up?",
+        hashtags=["#GamingNews"],
+    )
+
+    files = PostRenderer(BrandConfig()).render_post(pkg, tmp_path / "visual_carousel")
+    assert len(files) == 3
+    for f in files:
+        with Image.open(f) as img:
+            assert img.size == (CANVAS_W, CANVAS_H)
+            assert img.format == "JPEG"
+
+
+def test_steam_title_matches_prevents_wrong_sequel():
+    assert _steam_title_matches("Baldur's Gate 3", "Baldur's Gate 3")
+    assert not _steam_title_matches("GTA 6", "Grand Theft Auto: Vice City - The Definitive Edition")
