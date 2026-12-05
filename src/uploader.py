@@ -14,7 +14,7 @@ class UploadError(RuntimeError):
     """Raised when uploading a rendered image to public HTTPS storage fails."""
 
 
-def _upload_to_cloudinary(image_path: Path, timeout: int = 30) -> str:
+def _upload_to_cloudinary(media_path: Path, resource_type: str = "image", timeout: int = 120) -> str:
     cloud_name = os.environ.get("CLOUDINARY_CLOUD_NAME", "").strip()
     api_key = os.environ.get("CLOUDINARY_API_KEY", "").strip()
     api_secret = os.environ.get("CLOUDINARY_API_SECRET", "").strip()
@@ -29,8 +29,9 @@ def _upload_to_cloudinary(image_path: Path, timeout: int = 30) -> str:
     to_sign = f"folder={folder}&timestamp={timestamp}{api_secret}"
     signature = hashlib.sha1(to_sign.encode("utf-8")).hexdigest()
 
-    endpoint = f"https://api.cloudinary.com/v1_1/{cloud_name}/image/upload"
-    with image_path.open("rb") as fh:
+    mime = "video/mp4" if resource_type == "video" else "image/jpeg"
+    endpoint = f"https://api.cloudinary.com/v1_1/{cloud_name}/{resource_type}/upload"
+    with media_path.open("rb") as fh:
         resp = requests.post(
             endpoint,
             data={
@@ -39,7 +40,7 @@ def _upload_to_cloudinary(image_path: Path, timeout: int = 30) -> str:
                 "folder": folder,
                 "signature": signature,
             },
-            files={"file": (image_path.name, fh, "image/jpeg")},
+            files={"file": (media_path.name, fh, mime)},
             timeout=timeout,
         )
     if not resp.ok:
@@ -83,3 +84,8 @@ def upload_slides(image_paths: list[Path]) -> list[str]:
         raise UploadError(f"Unsupported IMAGE_HOST '{host}'. Use 'cloudinary' or 'imgbb'.")
 
     return [uploader(path) for path in image_paths]
+
+
+def upload_video(video_path: Path) -> str:
+    """Upload an MP4 video file to Cloudinary and return its public HTTPS URL."""
+    return _upload_to_cloudinary(video_path, resource_type="video", timeout=180)

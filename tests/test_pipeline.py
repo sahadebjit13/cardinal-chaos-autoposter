@@ -286,3 +286,27 @@ def test_renderer_renders_carousel_slide_with_context_image(tmp_path: Path, monk
 def test_steam_title_matches_prevents_wrong_sequel():
     assert _steam_title_matches("Baldur's Gate 3", "Baldur's Gate 3")
     assert not _steam_title_matches("GTA 6", "Grand Theft Auto: Vice City - The Definitive Edition")
+
+
+def test_instagram_publisher_trial_reel():
+    pub = InstagramPublisher(
+        config=InstagramConfig(container_poll_interval_sec=0, container_poll_timeout_sec=5),
+        ig_user_id="17841400000000",
+        access_token="EAAtest_token",
+    )
+    with patch.object(pub, "_post") as mock_post, patch.object(pub, "_get") as mock_get:
+        mock_post.side_effect = [
+            {"id": "reel_container_1"},
+            {"id": "published_trial_reel_55"},
+        ]
+        mock_get.return_value = {"status_code": "FINISHED"}
+
+        media_id = pub.publish_reel(
+            "https://res.cloudinary.com/demo/video/upload/clip.mp4",
+            "Valorant edit!",
+            trial_strategy="MANUAL",
+        )
+        assert media_id == "published_trial_reel_55"
+        first_call_payload = mock_post.call_args_list[0].args[1]
+        assert first_call_payload["media_type"] == "REELS"
+        assert "MANUAL" in first_call_payload["trial_params"]

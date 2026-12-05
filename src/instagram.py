@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import time
-from typing import Any
+from typing import Any, Literal
 
 import requests
 
@@ -133,3 +134,28 @@ class InstagramPublisher:
         if len(image_urls) == 1:
             return self.publish_single(image_urls[0], caption)
         return self.publish_carousel(image_urls, caption)
+
+    def publish_reel(
+        self,
+        video_url: str,
+        caption: str,
+        trial_strategy: Literal["MANUAL", "SS_PERFORMANCE"] | None = "MANUAL",
+        share_to_feed: bool = True,
+    ) -> str:
+        """Create and publish an Instagram Reel (optionally as a Trial Reel)."""
+        payload: dict[str, Any] = {
+            "media_type": "REELS",
+            "video_url": video_url,
+            "caption": caption,
+        }
+        if trial_strategy:
+            payload["trial_params"] = json.dumps({"graduation_strategy": trial_strategy})
+        else:
+            payload["share_to_feed"] = "true" if share_to_feed else "false"
+
+        created = self._post(f"{self.ig_user_id}/media", payload)
+        container_id = created.get("id")
+        if not container_id:
+            raise InstagramPublishError(f"Reel container creation missing id: {created}")
+        logger.info("Created Reel container %s (trial=%s)", container_id, trial_strategy)
+        return self._publish_container(str(container_id))
