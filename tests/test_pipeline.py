@@ -11,6 +11,7 @@ from PIL import Image
 from google.genai import errors as genai_errors
 
 from src.agent import CarouselSlide, GamingNewsAgent, PostPackage, ReelBeat
+from src.broll_extractor import frame_has_caption_bar
 from src.config import AIConfig, BrandConfig, FeedConfig, InstagramConfig, PostingConfig, ReelConfig, load_settings
 from src.instagram import InstagramPublisher
 from src.news_fetcher import NewsArticle, _search_valorant_image, _steam_title_matches, fetch_article_details, fetch_recent_news
@@ -364,3 +365,16 @@ def test_build_synced_ass_subtitles_creates_chunked_events():
     assert "PlayResY: 1920" in ass
     assert "Dialogue:" in ass
     assert "RIOT JUST SPARKED" in ass
+
+
+def test_broll_extractor_detects_caption_bar():
+    from PIL import ImageDraw
+
+    clean_img = Image.new("RGB", (480, 270), color=(70, 95, 85))
+    assert not frame_has_caption_bar(clean_img)
+
+    captioned = Image.new("RGB", (480, 270), color=(70, 95, 85))
+    draw = ImageDraw.Draw(captioned)
+    draw.rectangle((100, 150, 380, 180), fill=(5, 5, 5))
+    draw.text((130, 160), "LOL KILLED HIM", fill=(255, 255, 255))
+    assert frame_has_caption_bar(captioned)
