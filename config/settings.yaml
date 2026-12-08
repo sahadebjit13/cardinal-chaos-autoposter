@@ -18,8 +18,11 @@ posting:
   history_retention_days: 30
 
 reel:
-  voice: "en-US-AndrewNeural"
-  voice_rate: "+10%"
+  tts_provider: "gemini" # "gemini" (expressive Gemini 3.8 TTS) or "edge"
+  gemini_voice: "Fenrir"
+  gemini_tts_style: "energetic, fast-paced gaming creator voice breaking dramatic news"
+  voice: "en-US-BrianMultilingualNeural"
+  voice_rate: "+14%"
   fps: 30
   share_to_feed: true
   trial_strategy: "" # "" for standard Reel, or "MANUAL" / "SS_PERFORMANCE" once account qualifies

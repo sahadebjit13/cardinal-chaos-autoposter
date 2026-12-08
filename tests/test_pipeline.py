@@ -14,7 +14,7 @@ from src.agent import CarouselSlide, GamingNewsAgent, PostPackage, ReelBeat
 from src.config import AIConfig, BrandConfig, FeedConfig, InstagramConfig, PostingConfig, ReelConfig, load_settings
 from src.instagram import InstagramPublisher
 from src.news_fetcher import NewsArticle, _search_valorant_image, _steam_title_matches, fetch_article_details, fetch_recent_news
-from src.reel_maker import REEL_H, REEL_W, ReelMaker
+from src.reel_maker import REEL_H, REEL_W, ReelMaker, build_synced_ass_subtitles
 from src.renderer import CANVAS_H, CANVAS_W, PostRenderer
 from src.state_manager import StateManager, normalize_url, title_similarity
 
@@ -351,3 +351,16 @@ def test_reel_maker_renders_1080x1920_beat_frame():
     frame = maker._render_beat_frame(pkg, beat, 0, 4, transparent_portrait, None)
     assert frame.size == (REEL_W, REEL_H)
     assert frame.mode == "RGB"
+
+
+def test_build_synced_ass_subtitles_creates_chunked_events():
+    beat = ReelBeat(
+        on_screen_title="TEST HOOK",
+        narration="Riot just sparked huge backlash across the Valorant ranked community today.",
+        highlight_tag="CONTROVERSY",
+    )
+    ass = build_synced_ass_subtitles([(beat, 0.0, 4.0)])
+    assert "PlayResX: 1080" in ass
+    assert "PlayResY: 1920" in ass
+    assert "Dialogue:" in ass
+    assert "RIOT JUST SPARKED" in ass
