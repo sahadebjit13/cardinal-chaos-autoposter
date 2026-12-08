@@ -26,13 +26,22 @@ class CarouselSlide:
 
 
 @dataclass
+class ReelBeat:
+    on_screen_title: str
+    narration: str
+    highlight_tag: str = "VALORANT"
+    image_url: str | None = None
+
+
+@dataclass
 class PostPackage:
     article: NewsArticle
-    post_format: Literal["single", "carousel"]
+    post_format: Literal["single", "carousel", "reel"]
     category_tag: str
     headline: str
     subheadline: str
     slides: list[CarouselSlide] = field(default_factory=list)
+    reel_beats: list[ReelBeat] = field(default_factory=list)
     caption: str = ""
     hashtags: list[str] = field(default_factory=list)
 
@@ -112,24 +121,48 @@ class GamingNewsAgent:
         assert last_exc is not None
         raise last_exc
 
-    def select_best_story(self, candidates: list[NewsArticle]) -> NewsArticle | None:
-        """Select the single most newsworthy gaming story for Instagram."""
+    def select_best_story(
+        self,
+        candidates: list[NewsArticle],
+        recent_titles: list[str] | None = None,
+    ) -> NewsArticle | None:
+        """Select the single best niche story while rejecting semantic duplicates."""
         if not candidates:
             return None
 
-        shortlist = candidates[: self.ai_config.max_candidates_to_evaluate]
+        niche_keywords = ("valorant", "vct", "riot", "clove", "jett", "reyna", "tenz", "aspas")
+
+        def _is_valorant_niche(art: NewsArticle) -> bool:
+            blob = f"{art.source} {art.title} {art.summary}".lower()
+            return any(kw in blob for kw in niche_keywords)
+
+        prioritized = sorted(candidates, key=lambda a: (0 if _is_valorant_niche(a) else 1))
+        shortlist = prioritized[: self.ai_config.max_candidates_to_evaluate]
         items_text = "\n".join(
             f"[{idx}] Source: {art.source} | Title: {art.title} | Summary: {art.summary[:220]}"
             for idx, art in enumerate(shortlist)
         )
+        recent_block = (
+            "\n".join(f"- {t}" for t in recent_titles[-15:])
+            if recent_titles
+            else "None yet."
+        )
 
-        prompt = f"""You are the Lead Gaming News Editor for {self.brand_config.name} ({self.brand_config.handle}), an Instagram gaming news page.
+        prompt = f"""You are the Lead Gaming Content Editor for {self.brand_config.name} ({self.brand_config.handle}), an Instagram Reels gaming channel focused on Valorant & competitive FPS drama.
 
-Review the candidate articles below and select the SINGLE best story to post right now.
-Criteria:
-- PRIORITIZE: Major game announcements, trailers, release dates, big studio/industry news, major patch/DLC updates, hardware/console news, viral gaming stories.
-- REJECT: Deal roundups, shopping guides, Wordle/Connections hints, "How to" walkthroughs, hardware review promos, minor indie promos unless viral, or clickbait fluff.
-- If NONE of the articles are strong Instagram-worthy gaming news, return selected_index as -1.
+Niche Priority:
+{self.ai_config.niche_focus}
+
+Review the candidate articles below and select the SINGLE story with the highest Reel engagement & debate potential.
+Strict Rules:
+- VALORANT FIRST: If ANY unseen Valorant controversy, community backlash, Riot nerfs/buffs, VCT pro drama, ranked/smurf/cheater debate, or skin bundle reaction is in the candidates, you MUST pick a Valorant story over general gaming news.
+- SECONDARY FALLBACK (only if no strong Valorant story is available): Viral Counter-Strike 2, GTA 6, Fortnite, or competitive FPS drama.
+- REJECT DUPLICATES: Do NOT pick any candidate covering the same news event, quote, or record as any recently posted story below, even if worded differently.
+- REJECT FILLER: Deal roundups, monitor/hardware buying guides, Wordle hints, walkthroughs, or niche console/JRPG announcements.
+- If NONE of the candidates fit the niche or quality bar, return selected_index as -1.
+
+Recently Posted Stories (DO NOT REPEAT):
+{recent_block}
 
 Candidates:
 {items_text}
@@ -147,12 +180,139 @@ Return strict JSON:
             return shortlist[idx]
         return None
 
+    @staticmethod
+    def _resolve_visual_url(
+        raw_item: dict,
+        article_images: list,
+        used_urls: set[str],
+        fallback_query: str = "",
+    ) -> str | None:
+        raw_idx = raw_item.get("article_image_index")
+        if isinstance(raw_idx, int) and 0 <= raw_idx < len(article_images):
+            candidate = article_images[raw_idx].url
+            if candidate not in used_urls:
+                used_urls.add(candidate)
+                return candidate
+
+        query = str(raw_item.get("image_query") or "").strip() or fallback_query
+        if query:
+            found = search_feature_image(query, exclude_urls=used_urls)
+            if found and found not in used_urls:
+                used_urls.add(found)
+                return found
+        return None
+
+    def generate_reel_package(self, article: NewsArticle) -> PostPackage:
+        """Create a 4-beat viral short-form Reel script + SEO caption for Valorant/FPS news."""
+        details = fetch_article_details(article.url, hero_image_url=article.image_url)
+        context = details.text or article.summary or article.title
+
+        if not article.image_url:
+            article.image_url = details.images[0].url if details.images else search_feature_image(article.title)
+
+        images_section = (
+            "\n".join(
+                f"[{idx}] caption: {img.caption or 'Article screenshot'} | url: {img.url}"
+                for idx, img in enumerate(details.images)
+            )
+            if details.images
+            else "None available in article."
+        )
+
+        prompt = f"""You are a viral short-form gaming Reels scriptwriter for {self.brand_config.name} ({self.brand_config.handle}).
+Tone: {self.ai_config.tone}.
+Niche: {self.ai_config.niche_focus}
+
+Source: {article.source}
+Original Headline: {article.title}
+Article Context:
+{context}
+
+Article Feature Images Available:
+{images_section}
+
+Task: Write a punchy 16-22 second Instagram Reel script broken into EXACTLY 4 beats (total spoken narration MUST be 48-68 words) plus an SEO-optimized Reels caption.
+
+Beat Structure:
+- Beat 1 (Hook, 2-3s): Scroll-stopping controversy/curiosity hook (e.g., "Valorant players are furious right now...", "Riot just sparked huge backlash...").
+- Beat 2 (What Happened, 5-6s): Clear, specific facts of the controversy/update.
+- Beat 3 (The Fallout, 5-6s): Why the community, pros, or players are heated or excited.
+- Beat 4 (Debate CTA, 3-4s): Polarizing question to trigger comments (e.g., "W or L move by Riot? Drop your take below!").
+
+Rules for each beat in "beats":
+- "highlight_tag": 1-2 uppercase words (e.g. "CONTROVERSY", "RIOT DRAMA", "THE FALLOUT", "YOUR TAKE?").
+- "on_screen_title": 3-6 punchy words shown big on screen (no quotes).
+- "narration": Crisp natural spoken line (8-20 words). No emojis, no hashtags, no URLs.
+- "article_image_index": integer index from "Article Feature Images Available" matching this beat, or null.
+- "image_query": 2-4 word visual search query (e.g. "Valorant Clove", "Valorant Ascent", "Valorant VCT", "Counter-Strike 2") to fetch official game/agent/map art if article_image_index is null.
+
+Rules for SEO "caption" & "hashtags":
+- "category_tag": 1-2 uppercase words ("VALORANT DRAMA", "CONTROVERSY", "PATCH NOTES", "VCT DRAMA", "GAMING NEWS").
+- "headline": 6-10 word hook headline.
+- "subheadline": 8-12 word subtitle.
+- "caption": 55-85 words front-loaded with searchable Instagram SEO keywords (game title, agent/map names, topic) + ends with a debate question CTA.
+- "hashtags": Exactly {self.ai_config.include_hashtags_count} targeted SEO hashtags mixing high-volume & niche tags (e.g. "#Valorant", "#ValorantClips", "#ValorantDrama", "#ValorantCommunity", "#RiotGames", "#GamingReels").
+
+Return strict JSON:
+{{
+  "category_tag": "STRING",
+  "headline": "STRING",
+  "subheadline": "STRING",
+  "beats": [
+    {{"highlight_tag": "STRING", "on_screen_title": "STRING", "narration": "STRING", "article_image_index": null, "image_query": "STRING"}}
+  ],
+  "caption": "STRING",
+  "hashtags": ["STRING"]
+}}"""
+
+        data = self._call_json(prompt)
+        used_urls: set[str] = set()
+        beats: list[ReelBeat] = []
+        for idx, raw_beat in enumerate((data.get("beats") or [])[:4]):
+            title = str(raw_beat.get("on_screen_title", "")).strip()
+            narration = str(raw_beat.get("narration", "")).strip()
+            if not (title and narration):
+                continue
+            fallback_q = article.title if idx == 0 else "Valorant"
+            img_url = self._resolve_visual_url(
+                raw_beat,
+                details.images,
+                used_urls,
+                fallback_query=fallback_q if "valorant" in article.title.lower() else "",
+            )
+            if img_url is None and article.image_url and article.image_url not in used_urls:
+                img_url = article.image_url
+                used_urls.add(article.image_url)
+            beats.append(
+                ReelBeat(
+                    on_screen_title=title,
+                    narration=narration,
+                    highlight_tag=str(raw_beat.get("highlight_tag", "VALORANT")).upper()[:20],
+                    image_url=img_url,
+                )
+            )
+
+        return PostPackage(
+            article=article,
+            post_format="reel",
+            category_tag=str(data.get("category_tag", "VALORANT NEWS")).upper()[:22],
+            headline=str(data.get("headline", article.title)).strip(),
+            subheadline=str(data.get("subheadline", "")).strip(),
+            reel_beats=beats,
+            caption=str(data.get("caption", article.summary)).strip(),
+            hashtags=[str(t).strip() for t in (data.get("hashtags") or [])],
+        )
+
     def generate_post_package(
         self,
         article: NewsArticle,
-        forced_format: Literal["single", "carousel"] | None = None,
+        forced_format: Literal["single", "carousel", "reel"] | None = None,
     ) -> PostPackage:
-        """Create the visual headline, optional carousel slides with context images, and caption."""
+        """Create the visual headline, optional carousel slides or Reel beats, and caption."""
+        preferred = forced_format or self.posting_config.preferred_format
+        if preferred == "reel":
+            return self.generate_reel_package(article)
+
         details = fetch_article_details(article.url, hero_image_url=article.image_url)
         context = details.text or article.summary or article.title
 
@@ -234,22 +394,7 @@ Return strict JSON matching:
             if not (title and body):
                 continue
 
-            slide_img_url: str | None = None
-            raw_idx = s.get("article_image_index")
-            if isinstance(raw_idx, int) and 0 <= raw_idx < len(details.images):
-                candidate = details.images[raw_idx].url
-                if candidate not in used_urls:
-                    slide_img_url = candidate
-                    used_urls.add(candidate)
-
-            if slide_img_url is None:
-                query = str(s.get("image_query") or "").strip()
-                if query:
-                    found = search_feature_image(query)
-                    if found and found not in used_urls:
-                        slide_img_url = found
-                        used_urls.add(found)
-
+            slide_img_url = self._resolve_visual_url(s, details.images, used_urls)
             slides.append(CarouselSlide(title=title, body=body, image_url=slide_img_url))
 
         if fmt == "carousel" and not slides:
@@ -269,10 +414,41 @@ Return strict JSON matching:
 
 def build_mock_package(
     article: NewsArticle,
-    forced_format: Literal["single", "carousel"] | None = None,
+    forced_format: Literal["single", "carousel", "reel"] | None = None,
 ) -> PostPackage:
     """Deterministic fallback package for offline dry-run rendering tests without an API key."""
-    fmt: Literal["single", "carousel"] = forced_format or "carousel"
+    fmt: Literal["single", "carousel", "reel"] = forced_format or "reel"
+    if fmt == "reel":
+        return PostPackage(
+            article=article,
+            post_format="reel",
+            category_tag="VALORANT DRAMA",
+            headline=article.title[:75],
+            subheadline=f"Via {article.source} — community reactions are heating up.",
+            reel_beats=[
+                ReelBeat(
+                    on_screen_title="RIOT SPARKS BACKLASH",
+                    narration="Valorant players are calling out this unexpected new update right now.",
+                    highlight_tag="CONTROVERSY",
+                    image_url=article.image_url,
+                ),
+                ReelBeat(
+                    on_screen_title="WHAT ACTUALLY CHANGED",
+                    narration=(article.summary[:140] or "Major changes were just announced across ranked and competitive play."),
+                    highlight_tag="THE FACTS",
+                    image_url=article.image_url,
+                ),
+                ReelBeat(
+                    on_screen_title="W OR L MOVE?",
+                    narration="Would you defend Riot on this or is it a massive L? Comment below!",
+                    highlight_tag="YOUR TAKE?",
+                    image_url=article.image_url,
+                ),
+            ],
+            caption=f"{article.title}\n\n{article.summary[:220]}\n\nW or L move? Drop your take below!",
+            hashtags=["#Valorant", "#ValorantEdit", "#ValorantDrama", "#ValorantCommunity", "#RiotGames", "#GamingReels"],
+        )
+
     slides = (
         [
             CarouselSlide(

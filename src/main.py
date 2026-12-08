@@ -16,9 +16,10 @@ from src.agent import GamingNewsAgent, build_mock_package
 from src.config import load_settings
 from src.instagram import InstagramPublisher
 from src.news_fetcher import fetch_og_image, fetch_recent_news
+from src.reel_maker import ReelMaker
 from src.renderer import PostRenderer
 from src.state_manager import StateManager
-from src.uploader import upload_slides
+from src.uploader import upload_slides, upload_video
 
 logging.basicConfig(
     level=logging.INFO,
@@ -56,7 +57,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument(
         "--format",
-        choices=["auto", "single", "carousel"],
+        choices=["auto", "reel", "single", "carousel"],
         default=None,
         help="Override post format from settings.yaml.",
     )
@@ -104,29 +105,41 @@ def run_pipeline(args: argparse.Namespace) -> int:
         selected = unseen[0]
         if not selected.image_url:
             selected.image_url = fetch_og_image(selected.url)
-        package = build_mock_package(selected, forced_format=forced_fmt)
+        effective_fmt = forced_fmt or (
+            settings.posting.preferred_format
+            if settings.posting.preferred_format in ("single", "carousel", "reel")
+            else "reel"
+        )
+        package = build_mock_package(selected, forced_format=effective_fmt)  # type: ignore[arg-type]
     else:
         agent = GamingNewsAgent(settings.ai, settings.brand, settings.posting)
-        selected = agent.select_best_story(unseen)
+        recent_titles = [rec.title for rec in state.posted_articles[-15:]]
+        selected = agent.select_best_story(unseen, recent_titles=recent_titles)
         if selected is None:
-            logger.info("Editor agent found no Instagram-worthy breaking story in this batch.")
+            logger.info("Editor agent found no niche-worthy story in this batch.")
             return 0
         if not selected.image_url:
             selected.image_url = fetch_og_image(selected.url)
-        package = agent.generate_post_package(selected, forced_format=forced_fmt)
+        package = agent.generate_post_package(selected, forced_format=forced_fmt)  # type: ignore[arg-type]
 
     logger.info(
-        "Selected '%s' (%s) -> format=%s, slides=%d",
+        "Selected '%s' (%s) -> format=%s",
         selected.title,
         selected.source,
         package.post_format,
-        1 + len(package.slides),
     )
 
     run_stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
     run_dir = args.output / f"{run_stamp}_{_slugify(package.headline)}"
-    renderer = PostRenderer(settings.brand)
-    slide_paths = renderer.render_post(package, run_dir)
+
+    if package.post_format == "reel":
+        reel_maker = ReelMaker(settings.brand, settings.reel)
+        reel_path = reel_maker.render_reel(package, run_dir)
+        rendered_files = [str(reel_path)]
+    else:
+        renderer = PostRenderer(settings.brand)
+        slide_paths = renderer.render_post(package, run_dir)
+        rendered_files = [str(p) for p in slide_paths]
 
     (run_dir / "caption.txt").write_text(package.full_caption, encoding="utf-8")
     (run_dir / "metadata.json").write_text(
@@ -140,23 +153,34 @@ def run_pipeline(args: argparse.Namespace) -> int:
                 "headline": package.headline,
                 "subheadline": package.subheadline,
                 "slides": [s.__dict__ for s in package.slides],
-                "rendered_files": [str(p) for p in slide_paths],
+                "reel_beats": [b.__dict__ for b in package.reel_beats],
+                "rendered_files": rendered_files,
             },
             indent=2,
         ),
         encoding="utf-8",
     )
-    logger.info("Rendered %d slide(s) to %s", len(slide_paths), run_dir)
+    logger.info("Rendered %s output to %s", package.post_format, run_dir)
 
     if args.dry_run:
-        logger.info("Dry-run enabled; skipping image upload and Instagram publish.")
+        logger.info("Dry-run enabled; skipping upload and Instagram publish.")
         return 0
 
-    public_urls = upload_slides(slide_paths)
-    logger.info("Uploaded %d slide(s) to public HTTPS host.", len(public_urls))
-
     publisher = InstagramPublisher(settings.instagram)
-    media_id = publisher.publish(public_urls, package.full_caption)
+    if package.post_format == "reel":
+        video_url = upload_video(Path(rendered_files[0]))
+        logger.info("Uploaded Reel MP4 to Cloudinary: %s", video_url)
+        trial = settings.reel.trial_strategy.strip() or None
+        media_id = publisher.publish_reel(
+            video_url,
+            package.full_caption,
+            trial_strategy=trial,  # type: ignore[arg-type]
+            share_to_feed=settings.reel.share_to_feed,
+        )
+    else:
+        public_urls = upload_slides([Path(p) for p in rendered_files])
+        logger.info("Uploaded %d slide(s) to public HTTPS host.", len(public_urls))
+        media_id = publisher.publish(public_urls, package.full_caption)
     logger.info("Successfully published to Instagram! Media ID: %s", media_id)
 
     state.record_post(

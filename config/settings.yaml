@@ -6,48 +6,63 @@ brand:
   background_color: "#0D0F17"
   text_color: "#F8FAFC"
   muted_color: "#94A3B8"
-  cta_footer: "Follow @cardinalchaos.gg for daily gaming news"
+  cta_footer: "Follow @cardinalchaos.gg for Valorant & FPS news"
 
 posting:
   max_posts_per_run: 1
-  max_posts_per_day: 4
-  min_hours_between_posts: 2.0
-  lookback_hours: 24
-  preferred_format: "auto" # "auto", "single", or "carousel"
-  dedup_similarity_threshold: 0.55
+  max_posts_per_day: 3
+  min_hours_between_posts: 4.0
+  lookback_hours: 48
+  preferred_format: "reel" # "reel", "carousel", "single", or "auto"
+  dedup_similarity_threshold: 0.45
   history_retention_days: 30
+
+reel:
+  voice: "en-US-AndrewNeural"
+  voice_rate: "+10%"
+  fps: 30
+  share_to_feed: true
+  trial_strategy: "" # "" for standard Reel, or "MANUAL" / "SS_PERFORMANCE" once account qualifies
+  background_music_volume: 0.12
 
 ai:
   model: "gemini-3.5-flash-lite"
-  temperature: 0.4
-  max_candidates_to_evaluate: 15
-  include_hashtags_count: 10
-  tone: "sharp, hype, informative gaming journalism — concise and engaging without clickbait"
+  temperature: 0.5
+  max_candidates_to_evaluate: 25
+  include_hashtags_count: 14
+  niche_focus: >-
+    Valorant first (controversies, Riot Games backlash, VCT esports drama, agent nerfs/buffs,
+    skin bundle reactions, ranked/smurf/cheater issues, leaks); secondarily viral competitive FPS
+    and mega AAA gaming drama (Counter-Strike 2, GTA 6, Fortnite, Marvel Rivals, Call of Duty).
+  tone: "punchy, high-energy gaming commentary — curiosity-gap hooks, real facts, zero corporate fluff"
 
 instagram:
   graph_api_version: "v21.0"
-  container_poll_interval_sec: 4
-  container_poll_timeout_sec: 120
+  container_poll_interval_sec: 5
+  container_poll_timeout_sec: 300
 
 feeds:
-  - name: "IGN"
-    url: "https://feeds.feedburner.com/ign/games-all"
+  - name: "Dexerto Valorant"
+    url: "https://www.dexerto.com/valorant/feed/"
+    enabled: true
+  - name: "Google News Valorant"
+    url: "https://news.google.com/rss/search?q=Valorant+(controversy+OR+drama+OR+backlash+OR+nerf+OR+patch+OR+VCT+OR+bundle)+when:3d&hl=en-US&gl=US&ceid=US:en"
+    enabled: true
+  - name: "Dexerto Gaming"
+    url: "https://www.dexerto.com/gaming/feed/"
+    enabled: true
+  - name: "PCGamesN"
+    url: "https://www.pcgamesn.com/mainrss.xml"
     enabled: true
   - name: "PC Gamer"
     url: "https://www.pcgamer.com/rss/"
     enabled: true
+  - name: "IGN"
+    url: "https://feeds.feedburner.com/ign/games-all"
+    enabled: true
   - name: "Eurogamer"
     url: "https://www.eurogamer.net/feed"
     enabled: true
-  - name: "Gematsu"
-    url: "https://www.gematsu.com/feed"
-    enabled: true
   - name: "GameSpot"
     url: "https://www.gamespot.com/feeds/mashup/"
-    enabled: true
-  - name: "Push Square"
-    url: "https://www.pushsquare.com/feeds/latest"
-    enabled: true
-  - name: "Nintendo Life"
-    url: "https://www.nintendolife.com/feeds/latest"
     enabled: true

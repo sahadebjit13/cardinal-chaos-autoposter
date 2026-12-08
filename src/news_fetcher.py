@@ -272,7 +272,12 @@ def _search_wikipedia_image(query: str, timeout: int = 10) -> str | None:
         resp.raise_for_status()
         pages = (resp.json().get("query") or {}).get("pages") or {}
         ordered = sorted(pages.values(), key=lambda p: p.get("index", 99))
+        q_tokens = set(re.findall(r"[a-z0-9]+", query.lower()))
         for page in ordered:
+            page_title = str(page.get("title", "")).lower()
+            title_tokens = set(re.findall(r"[a-z0-9]+", page_title))
+            if q_tokens and len(q_tokens & title_tokens) / len(q_tokens) < 0.5:
+                continue
             thumb = (page.get("thumbnail") or {}).get("source")
             orig = (page.get("original") or {}).get("source")
             candidate = thumb or orig
@@ -283,12 +288,67 @@ def _search_wikipedia_image(query: str, timeout: int = 10) -> str | None:
     return None
 
 
-def search_feature_image(query: str) -> str | None:
-    """Find a free, high-resolution context image via Steam Store or Wikipedia if article lacks one."""
+_VALORANT_CACHE: dict[str, list[dict[str, Any]]] = {}
+
+
+def _get_valorant_endpoint(endpoint: str) -> list[dict[str, Any]]:
+    if endpoint not in _VALORANT_CACHE:
+        try:
+            resp = requests.get(
+                f"https://valorant-api.com/v1/{endpoint}",
+                headers=DEFAULT_HEADERS,
+                timeout=10,
+            )
+            resp.raise_for_status()
+            _VALORANT_CACHE[endpoint] = resp.json().get("data") or []
+        except Exception as exc:
+            logger.debug("valorant-api.com/%s failed: %s", endpoint, exc)
+            _VALORANT_CACHE[endpoint] = []
+    return _VALORANT_CACHE[endpoint]
+
+
+def _search_valorant_image(query: str, exclude_urls: set[str] | None = None) -> str | None:
+    """Match Valorant agents, maps, or skin bundles from official valorant-api.com HD assets."""
+    q_lower = query.lower()
+    tokens = set(re.findall(r"[a-z0-9]+", q_lower))
+    exclude = exclude_urls or set()
+
+    for agent in _get_valorant_endpoint("agents?isPlayableCharacter=true"):
+        name = str(agent.get("displayName", "")).lower()
+        img = agent.get("fullPortrait") or agent.get("displayIcon")
+        if name and img and img not in exclude and (name in q_lower or name in tokens):
+            return str(img)
+
+    for gmap in _get_valorant_endpoint("maps"):
+        name = str(gmap.get("displayName", "")).lower()
+        img = gmap.get("splash") or gmap.get("listViewIcon")
+        if name and img and img not in exclude and (name in q_lower or name in tokens):
+            return str(img)
+
+    for bundle in _get_valorant_endpoint("bundles"):
+        name = str(bundle.get("displayName", "")).lower()
+        img = bundle.get("displayIcon") or bundle.get("displayIcon2")
+        if name and len(name) > 3 and img and img not in exclude and name in q_lower:
+            return str(img)
+
+    if "valorant" in tokens or "vct" in tokens or "riot" in tokens:
+        for gmap in _get_valorant_endpoint("maps"):
+            img = gmap.get("splash")
+            if img and img not in exclude:
+                return str(img)
+    return None
+
+
+def search_feature_image(query: str, exclude_urls: set[str] | None = None) -> str | None:
+    """Find a free, high-resolution context image via Valorant API, Steam Store, or Wikipedia."""
     cleaned = " ".join(query.strip().split())
     if not cleaned:
         return None
-    return _search_steam_image(cleaned) or _search_wikipedia_image(cleaned)
+    return (
+        _search_valorant_image(cleaned, exclude_urls=exclude_urls)
+        or _search_steam_image(cleaned)
+        or _search_wikipedia_image(cleaned)
+    )
 
 
 def fetch_recent_news(

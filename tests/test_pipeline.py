@@ -10,10 +10,11 @@ from PIL import Image
 
 from google.genai import errors as genai_errors
 
-from src.agent import CarouselSlide, GamingNewsAgent, PostPackage
-from src.config import AIConfig, BrandConfig, FeedConfig, InstagramConfig, PostingConfig, load_settings
+from src.agent import CarouselSlide, GamingNewsAgent, PostPackage, ReelBeat
+from src.config import AIConfig, BrandConfig, FeedConfig, InstagramConfig, PostingConfig, ReelConfig, load_settings
 from src.instagram import InstagramPublisher
-from src.news_fetcher import NewsArticle, _steam_title_matches, fetch_article_details, fetch_recent_news
+from src.news_fetcher import NewsArticle, _search_valorant_image, _steam_title_matches, fetch_article_details, fetch_recent_news
+from src.reel_maker import REEL_H, REEL_W, ReelMaker
 from src.renderer import CANVAS_H, CANVAS_W, PostRenderer
 from src.state_manager import StateManager, normalize_url, title_similarity
 
@@ -310,3 +311,43 @@ def test_instagram_publisher_trial_reel():
         first_call_payload = mock_post.call_args_list[0].args[1]
         assert first_call_payload["media_type"] == "REELS"
         assert "MANUAL" in first_call_payload["trial_params"]
+
+
+def test_valorant_visual_lookup_matches_agent(monkeypatch):
+    monkeypatch.setattr(
+        "src.news_fetcher._get_valorant_endpoint",
+        lambda ep: (
+            [{"displayName": "Clove", "fullPortrait": "https://media.valorant-api.com/clove.png"}]
+            if "agents" in ep
+            else []
+        ),
+    )
+    assert _search_valorant_image("Clove smoke nerf controversy") == "https://media.valorant-api.com/clove.png"
+
+
+def test_reel_maker_renders_1080x1920_beat_frame():
+    article = NewsArticle(
+        title="Valorant Players Slam New Ranked Rollback",
+        url="https://example.com/val-drama",
+        source="Dexerto Valorant",
+        published_at=datetime.now(timezone.utc),
+        summary="Players report ranked issues.",
+    )
+    beat = ReelBeat(
+        on_screen_title="RIOT SPARKS BACKLASH",
+        narration="Valorant players are furious after ranked matchmaking broke overnight.",
+        highlight_tag="CONTROVERSY",
+    )
+    pkg = PostPackage(
+        article=article,
+        post_format="reel",
+        category_tag="VALORANT DRAMA",
+        headline="Valorant Ranked Backlash",
+        subheadline="Community reacts to rollback",
+        reel_beats=[beat],
+    )
+    maker = ReelMaker(BrandConfig(), ReelConfig())
+    transparent_portrait = Image.new("RGBA", (600, 800), (255, 59, 92, 0))
+    frame = maker._render_beat_frame(pkg, beat, 0, 4, transparent_portrait, None)
+    assert frame.size == (REEL_W, REEL_H)
+    assert frame.mode == "RGB"
