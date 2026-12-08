@@ -15,7 +15,7 @@ from src.broll_extractor import frame_has_caption_bar
 from src.config import AIConfig, BrandConfig, FeedConfig, InstagramConfig, PostingConfig, ReelConfig, load_settings
 from src.instagram import InstagramPublisher
 from src.news_fetcher import NewsArticle, _search_valorant_image, _steam_title_matches, fetch_article_details, fetch_recent_news
-from src.reel_maker import REEL_H, REEL_W, ReelMaker, build_synced_ass_subtitles
+from src.reel_maker import REEL_H, REEL_W, ReelMaker, build_synced_ass_subtitles, pick_beat_split_points
 from src.renderer import CANVAS_H, CANVAS_W, PostRenderer
 from src.state_manager import StateManager, normalize_url, title_similarity
 
@@ -364,7 +364,8 @@ def test_build_synced_ass_subtitles_creates_chunked_events():
     assert "PlayResX: 1080" in ass
     assert "PlayResY: 1920" in ass
     assert "Dialogue:" in ass
-    assert "RIOT JUST SPARKED" in ass
+    assert "RIOT JUST" in ass
+    assert "135,155" in ass
 
 
 def test_broll_extractor_detects_caption_bar():
@@ -378,3 +379,15 @@ def test_broll_extractor_detects_caption_bar():
     draw.rectangle((100, 150, 380, 180), fill=(5, 5, 5))
     draw.text((130, 160), "LOL KILLED HIM", fill=(255, 255, 255))
     assert frame_has_caption_bar(captioned)
+
+
+def test_pick_beat_split_points_snaps_to_silence():
+    windows = pick_beat_split_points(
+        ["First short hook.", "Second beat explaining details.", "Third beat final question?"],
+        total_duration=12.0,
+        silence_midpoints=[2.95, 7.6],
+    )
+    assert len(windows) == 3
+    assert windows[0] == (0.0, 2.95)
+    assert windows[1] == (2.95, 7.6)
+    assert windows[2] == (7.6, 12.0)

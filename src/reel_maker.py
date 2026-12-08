@@ -9,6 +9,7 @@ import logging
 import os
 from pathlib import Path
 import random
+import re
 import subprocess
 import tempfile
 
@@ -131,15 +132,83 @@ def _synthesize_gemini_tts(text: str, out_wav: Path, reel_config: ReelConfig) ->
     return False
 
 
-def _synthesize_tts(text: str, out_audio: Path, reel_config: ReelConfig) -> float:
-    """Synthesize expressive narration audio (Gemini 3.8 TTS primary, edge-tts fallback)."""
-    raw_wav = out_audio.with_suffix(".raw.wav")
+def _detect_silence_midpoints(audio_path: Path) -> list[float]:
+    """Use ffmpeg silencedetect to find natural pause midpoints in seconds."""
+    res = subprocess.run(
+        [
+            "ffmpeg",
+            "-i",
+            str(audio_path),
+            "-af",
+            "silencedetect=noise=-38dB:d=0.16",
+            "-f",
+            "null",
+            "-",
+        ],
+        capture_output=True,
+        text=True,
+    )
+    starts: list[float] = []
+    midpoints: list[float] = []
+    for line in res.stderr.splitlines():
+        m_start = re.search(r"silence_start:\s*([0-9.]+)", line)
+        if m_start:
+            starts.append(float(m_start.group(1)))
+            continue
+        m_end = re.search(r"silence_end:\s*([0-9.]+)\s*\|\s*silence_duration:\s*([0-9.]+)", line)
+        if m_end:
+            end_t = float(m_end.group(1))
+            dur_t = float(m_end.group(2))
+            midpoints.append(max(0.0, end_t - dur_t / 2.0))
+    return sorted(midpoints)
+
+
+def pick_beat_split_points(
+    narrations: list[str],
+    total_duration: float,
+    silence_midpoints: list[float],
+) -> list[tuple[float, float]]:
+    """Compute (start, end) audio slice windows aligned to natural pauses when available."""
+    n = len(narrations)
+    if n <= 1:
+        return [(0.0, total_duration)]
+
+    weights = [max(4, len(t.strip())) for t in narrations]
+    total_w = sum(weights)
+    boundaries: list[float] = [0.0]
+    cum = 0
+    for i in range(n - 1):
+        cum += weights[i]
+        target = total_duration * (cum / total_w)
+        prev = boundaries[-1]
+        min_t = prev + 0.8
+        max_t = total_duration - (n - 1 - i) * 0.8
+        candidates = [
+            m for m in silence_midpoints
+            if min_t <= m <= max_t and abs(m - target) <= 1.35
+        ]
+        chosen = min(candidates, key=lambda m: abs(m - target)) if candidates else min(max(target, min_t), max_t)
+        boundaries.append(chosen)
+    boundaries.append(total_duration)
+    return [(boundaries[i], boundaries[i + 1]) for i in range(n)]
+
+
+def _synthesize_all_beats_tts(
+    beats: list[ReelBeat],
+    tmp_dir: Path,
+    reel_config: ReelConfig,
+) -> list[tuple[Path, float]]:
+    """Synthesize narration for all beats (1 Gemini TTS call + silence split, or edge-tts fallback)."""
+    narrations = [b.narration.strip() for b in beats]
+    combined_script = " <short pause> ".join(narrations)
+    raw_wav = tmp_dir / "full_raw.wav"
+    trimmed_wav = tmp_dir / "full_trimmed.wav"
+
     used_gemini = False
     if reel_config.tts_provider == "gemini":
-        used_gemini = _synthesize_gemini_tts(text, raw_wav, reel_config)
+        used_gemini = _synthesize_gemini_tts(combined_script, raw_wav, reel_config)
 
     if used_gemini and raw_wav.exists():
-        # Trim dead leading/trailing silence so cuts feel tight and punchy
         subprocess.run(
             [
                 "ffmpeg",
@@ -148,18 +217,46 @@ def _synthesize_tts(text: str, out_audio: Path, reel_config: ReelConfig) -> floa
                 str(raw_wav),
                 "-af",
                 "silenceremove=start_periods=1:start_threshold=-42dB,areverse,silenceremove=start_periods=1:start_threshold=-42dB,areverse",
-                "-c:a",
-                "aac",
-                "-b:a",
-                "192k",
-                str(out_audio),
+                str(trimmed_wav),
             ],
             check=True,
             capture_output=True,
         )
-        raw_wav.unlink(missing_ok=True)
-    else:
-        mp3_tmp = out_audio.with_suffix(".edge.mp3")
+        total_dur = _probe_duration(trimmed_wav)
+        silences = _detect_silence_midpoints(trimmed_wav)
+        windows = pick_beat_split_points(narrations, total_dur, silences)
+
+        results: list[tuple[Path, float]] = []
+        for idx, (start_t, end_t) in enumerate(windows):
+            out_m4a = tmp_dir / f"beat_{idx:02d}.m4a"
+            seg_dur = max(1.2, end_t - start_t)
+            subprocess.run(
+                [
+                    "ffmpeg",
+                    "-y",
+                    "-ss",
+                    f"{start_t:.3f}",
+                    "-t",
+                    f"{seg_dur:.3f}",
+                    "-i",
+                    str(trimmed_wav),
+                    "-c:a",
+                    "aac",
+                    "-b:a",
+                    "192k",
+                    str(out_m4a),
+                ],
+                check=True,
+                capture_output=True,
+            )
+            results.append((out_m4a, _probe_duration(out_m4a)))
+        return results
+
+    # Fallback: edge-tts per beat (zero rate-limit risk)
+    results = []
+    for idx, text in enumerate(narrations):
+        mp3_tmp = tmp_dir / f"beat_{idx:02d}.edge.mp3"
+        out_m4a = tmp_dir / f"beat_{idx:02d}.m4a"
         asyncio.run(
             _synthesize_edge_tts_async(
                 text,
@@ -169,13 +266,13 @@ def _synthesize_tts(text: str, out_audio: Path, reel_config: ReelConfig) -> floa
             )
         )
         subprocess.run(
-            ["ffmpeg", "-y", "-i", str(mp3_tmp), "-c:a", "aac", "-b:a", "192k", str(out_audio)],
+            ["ffmpeg", "-y", "-i", str(mp3_tmp), "-c:a", "aac", "-b:a", "192k", str(out_m4a)],
             check=True,
             capture_output=True,
         )
         mp3_tmp.unlink(missing_ok=True)
-
-    return _probe_duration(out_audio)
+        results.append((out_m4a, _probe_duration(out_m4a)))
+    return results
 
 
 def _format_ass_time(seconds: float) -> str:
@@ -208,7 +305,7 @@ WrapStyle: 2
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: CapCut,DejaVu Sans,64,&H00FFFFFF,{accent_ass},&H00080A10,&H80000000,-1,0,0,0,100,100,1,0,1,7,3,2,70,70,730,1
+Style: CapCut,DejaVu Sans,50,&H00FFFFFF,{accent_ass},&H0005070C,&HB0000000,-1,0,0,0,100,100,0.5,0,1,6,3,2,135,155,720,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -219,15 +316,16 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         if not words:
             continue
         chunks: list[str] = []
-        i = 0
-        while i < len(words):
-            chunk_words = words[i : i + 3]
-            if len(words) - (i + 3) == 1:
-                chunk_words = words[i : i + 4]
-                i += 4
+        current: list[str] = []
+        for word in words:
+            candidate = " ".join([*current, word])
+            if current and (len(candidate) > 16 or len(current) >= 3):
+                chunks.append(" ".join(current))
+                current = [word]
             else:
-                i += 3
-            chunks.append(" ".join(chunk_words))
+                current.append(word)
+        if current:
+            chunks.append(" ".join(current))
 
         span = max(0.5, (end_t - start_t) - 0.12)
         weights = [max(3, len(c)) for c in chunks]
@@ -239,9 +337,8 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
             t1 = _format_ass_time(cursor + dur)
             cursor += dur
             safe_txt = chunk.upper().replace("{", "(").replace("}", ")")
-            # Subtle pop-in animation tag
             events.append(
-                f"Dialogue: 0,{t0},{t1},CapCut,,0,0,0,,{{\\fscx92\\fscy92\\t(0,80,\\fscx100\\fscy100)}}{safe_txt}"
+                f"Dialogue: 0,{t0},{t1},CapCut,,0,0,0,,{{\\fscx94\\fscy94\\t(0,70,\\fscx100\\fscy100)}}{safe_txt}"
             )
 
     return header + "\n".join(events) + "\n"
@@ -275,6 +372,15 @@ class ReelMaker:
         self.text_rgb = _hex_to_rgb(brand.text_color)
         self.muted_rgb = _hex_to_rgb(brand.muted_color)
 
+    @staticmethod
+    def _progress_bar_geometry(total_beats: int) -> tuple[int, int, int, int, int]:
+        margin_x = 56
+        bar_y = 192
+        bar_h = 8
+        gap = 12
+        bar_w = (REEL_W - margin_x * 2 - gap * (total_beats - 1)) // max(1, total_beats)
+        return margin_x, bar_y, bar_w, bar_h, gap
+
     def _render_top_panel(
         self,
         package: PostPackage,
@@ -283,6 +389,7 @@ class ReelMaker:
         total_beats: int,
         beat_visual: Image.Image | None,
         hero_visual: Image.Image | None,
+        fill_active_bar: bool = True,
     ) -> Image.Image:
         """Render the 1080x960 full-bleed top story visual + hook title."""
         visual = beat_visual or hero_visual
@@ -313,7 +420,7 @@ class ReelMaker:
         rgba = _apply_top_and_bottom_scrims(canvas, self.bg_rgb)
         draw = ImageDraw.Draw(rgba, "RGBA")
 
-        margin_x = 56
+        margin_x, bar_y, bar_w, bar_h, gap = self._progress_bar_geometry(total_beats)
         pill_font = _load_font(_BOLD_FONT_CANDIDATES, 25)
         _draw_pill(
             draw,
@@ -333,14 +440,12 @@ class ReelMaker:
             align_right=True,
         )
 
-        # Progress bar segments
-        bar_y = 192
-        gap = 12
-        bar_w = (REEL_W - margin_x * 2 - gap * (total_beats - 1)) // max(1, total_beats)
+        # Progress bar tracks (completed beats filled, active beat animated by ffmpeg)
         for i in range(total_beats):
             bx0 = margin_x + i * (bar_w + gap)
-            color = self.accent_rgb if i <= beat_idx else (255, 255, 255, 70)
-            draw.rounded_rectangle((bx0, bar_y, bx0 + bar_w, bar_y + 7), radius=4, fill=color)
+            is_filled = i < beat_idx or (fill_active_bar and i == beat_idx)
+            color = self.accent_rgb if is_filled else (255, 255, 255, 70)
+            draw.rounded_rectangle((bx0, bar_y, bx0 + bar_w, bar_y + bar_h), radius=4, fill=color)
 
         # Kinetic hook title anchored cleanly at bottom of top panel (above y=960 seam)
         title_font = _load_font(_BOLD_FONT_CANDIDATES, 56)
@@ -418,9 +523,10 @@ class ReelMaker:
             total_beats = len(package.reel_beats)
             timeline_cursor = 0.0
 
+            beat_audio_list = _synthesize_all_beats_tts(package.reel_beats, tmp_dir, self.reel_config)
+
             for idx, beat in enumerate(package.reel_beats):
-                audio_path = tmp_dir / f"beat_{idx:02d}.m4a"
-                speech_dur = _synthesize_tts(beat.narration, audio_path, self.reel_config)
+                audio_path, speech_dur = beat_audio_list[idx]
                 clip_dur = speech_dur + 0.22
                 beats_with_timings.append((beat, timeline_cursor, timeline_cursor + speech_dur))
                 timeline_cursor += clip_dur
@@ -433,18 +539,23 @@ class ReelMaker:
                     total_beats=total_beats,
                     beat_visual=beat_visual,
                     hero_visual=hero_visual,
+                    fill_active_bar=False,
                 )
                 top_path = tmp_dir / f"top_{idx:02d}.png"
                 top_img.save(top_path, format="PNG")
 
+                margin_x, bar_y, bar_w, bar_h, gap = self._progress_bar_geometry(total_beats)
+                bx0 = margin_x + idx * (bar_w + gap)
+
+                active_fill_path = tmp_dir / f"fill_{idx:02d}.png"
+                Image.new("RGB", (bar_w, bar_h), self.accent_rgb).save(active_fill_path, format="PNG")
+
+                left_mask_path = tmp_dir / f"lmask_{idx:02d}.png"
+                top_img.crop((0, bar_y, bx0, bar_y + bar_h)).save(left_mask_path, format="PNG")
+
                 seg_path = tmp_dir / f"seg_{idx:02d}.mp4"
-                n_frames = max(30, int(round(clip_dur * fps)))
-                zoom_expr = f"1+0.05*(on/{n_frames})"
-                top_vf = (
-                    f"scale=1620:1440,zoompan=z='{zoom_expr}':"
-                    f"x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':"
-                    f"d={n_frames}:s={REEL_W}x{HALF_H}:fps={fps}"
-                )
+                start_x = bx0 - bar_w
+                top_vf = f"fps={fps}"
 
                 if broll_clips:
                     broll_path = broll_clips[idx % len(broll_clips)].resolve()
@@ -482,14 +593,32 @@ class ReelMaker:
                     [
                         "ffmpeg",
                         "-y",
+                        "-loop",
+                        "1",
+                        "-t",
+                        f"{clip_dur:.3f}",
                         "-i",
                         str(top_path),
                         *bot_input,
                         "-i",
                         str(audio_path),
+                        "-loop",
+                        "1",
+                        "-t",
+                        f"{clip_dur:.3f}",
+                        "-i",
+                        str(active_fill_path),
+                        "-loop",
+                        "1",
+                        "-t",
+                        f"{clip_dur:.3f}",
+                        "-i",
+                        str(left_mask_path),
                         "-filter_complex",
                         (
-                            f"[0:v]{top_vf}[top];"
+                            f"[0:v]{top_vf}[top_base];"
+                            f"[top_base][3:v]overlay=x='{start_x}+{bar_w}*min(1,t/{clip_dur:.3f})':y={bar_y}:shortest=1[top_prog];"
+                            f"[top_prog][4:v]overlay=x=0:y={bar_y}:shortest=1[top];"
                             f"[1:v]{bot_vf}[bot];"
                             f"[top][bot]vstack=inputs=2,"
                             f"drawbox=x=0:y={HALF_H - 2}:w={REEL_W}:h=4:color=0xFF3B5C@0.95:t=fill,"
