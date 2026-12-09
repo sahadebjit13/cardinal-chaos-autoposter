@@ -11,7 +11,7 @@ from PIL import Image
 from google.genai import errors as genai_errors
 
 from src.agent import CarouselSlide, GamingNewsAgent, PostPackage, ReelBeat
-from src.broll_extractor import frame_has_caption_bar
+from src.broll_extractor import detect_vertical_gameplay_bounds, frame_has_caption_bar
 from src.config import AIConfig, BrandConfig, FeedConfig, InstagramConfig, PostingConfig, ReelConfig, load_settings
 from src.instagram import InstagramPublisher
 from src.news_fetcher import NewsArticle, _search_valorant_image, _steam_title_matches, fetch_article_details, fetch_recent_news
@@ -408,3 +408,19 @@ def test_select_broll_clips_rotates_unused_first(tmp_path: Path):
     pick2 = select_broll_clips(tmp_path, count=4, recent_used=reloaded.recent_broll_clips)
     assert len({p.name for p in pick2}) == 4
     assert {p.name for p in pick1}.isdisjoint({p.name for p in pick2})
+
+
+def test_detect_vertical_gameplay_bounds_ignores_caption_bars():
+    from PIL import ImageDraw
+
+    img = Image.new("RGB", (540, 960), color=(0, 0, 0))
+    draw = ImageDraw.Draw(img)
+    # Top black caption bar text
+    draw.text((80, 90), "Can I clutch?", fill=(255, 255, 255))
+    # Active bright/midtone gameplay box in center
+    draw.rectangle((0, 220, 540, 740), fill=(65, 110, 95))
+    bounds = detect_vertical_gameplay_bounds(img)
+    assert bounds is not None
+    y_top, y_bot = bounds
+    assert 220 <= y_top <= 240
+    assert 720 <= y_bot <= 740
