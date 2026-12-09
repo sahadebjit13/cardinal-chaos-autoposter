@@ -19,10 +19,11 @@ posting:
 
 reel:
   tts_provider: "gemini" # "gemini" (expressive Gemini 3.8 TTS) or "edge"
-  gemini_voice: "Fenrir"
-  gemini_tts_style: "energetic, fast-paced gaming creator voice breaking dramatic news"
+  gemini_voice: "voice_pziuxq6owj6c"
+  gemini_tts_style: "casual, quick conversational pacing"
+  audio_tempo: 1.06
   voice: "en-US-BrianMultilingualNeural"
-  voice_rate: "+14%"
+  voice_rate: "+16%"
   fps: 30
   share_to_feed: true
   trial_strategy: "" # "" for standard Reel, or "MANUAL" / "SS_PERFORMANCE" once account qualifies

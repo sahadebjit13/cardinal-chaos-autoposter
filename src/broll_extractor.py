@@ -87,7 +87,7 @@ def extract_broll_clips(
     output_dir: Path,
     clip_len: float = 7.0,
     max_clips: int = 8,
-    crop_expr: str = "scale=1920:1080,crop=1080:960:480:90,fps=30",
+    crop_expr: str = "scale=1920:1080,crop=1080:960:420:60,fps=30",
 ) -> list[Path]:
     """Extract caption-free 1080x960 B-roll MP4 clips from a source gameplay video."""
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -135,7 +135,7 @@ def main() -> None:
     parser.add_argument("--max-clips", type=int, default=8)
     parser.add_argument(
         "--crop",
-        default="scale=1920:1080,crop=1080:960:480:90,fps=30",
+        default="scale=1920:1080,crop=1080:960:420:60,fps=30",
         help="FFmpeg video filter (use to crop out top/bottom caption bars if needed)",
     )
     args = parser.parse_args()

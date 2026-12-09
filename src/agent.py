@@ -82,7 +82,13 @@ class GamingNewsAgent:
             raise RuntimeError(
                 "GEMINI_API_KEY is not set. Add it to your environment or GitHub Secrets."
             )
-        self.client = genai.Client(api_key=api_key)
+        self.client = genai.Client(
+            api_key=api_key,
+            http_options={
+                "timeout": 35000,
+                "retry_options": {"attempts": 2},
+            },
+        )
 
     def _call_json(self, prompt: str) -> dict:
         fallback_models = [
@@ -234,13 +240,18 @@ Article Context:
 Article Feature Images Available:
 {images_section}
 
-Task: Write a punchy 16-22 second Instagram Reel script broken into EXACTLY 4 beats (total spoken narration MUST be 48-68 words) plus an SEO-optimized Reels caption.
+Task: Write a tight, natural 14-18 second Instagram Reel script broken into EXACTLY 4 beats (total spoken narration MUST be 38-52 words) plus an SEO-optimized Reels caption.
+
+CRITICAL VOICE NATURALNESS RULES:
+- Write like a real gamer casually telling a friend on Discord — use contractions ("it's", "they're", "didn't", "you're"), everyday words, and natural sentence flow across beats 1 to 4.
+- NEVER use stiff AI/promo buzzwords ("absolute legends", "losing their minds", "lore drop", "buckle up", "in a stunning turn of events", "changes everything").
+- Keep all 4 "narration" lines connected as one smooth conversational thought with zero awkward gaps.
 
 Beat Structure:
-- Beat 1 (Hook, 2-3s): Scroll-stopping controversy/curiosity hook (e.g., "Valorant players are furious right now...", "Riot just sparked huge backlash...").
-- Beat 2 (What Happened, 5-6s): Clear, specific facts of the controversy/update.
-- Beat 3 (The Fallout, 5-6s): Why the community, pros, or players are heated or excited.
-- Beat 4 (Debate CTA, 3-4s): Polarizing question to trigger comments (e.g., "W or L move by Riot? Drop your take below!").
+- Beat 1 (Hook, 2-3s): Immediate conversational hook (e.g., "So Riot just quietly dropped a teaser nobody expected.", "Valorant players are actually mad about this update.").
+- Beat 2 (What Happened, 4-5s): Simple, concrete facts of what happened.
+- Beat 3 (Why It Matters / Reaction, 4-5s): What players or pros are saying right now.
+- Beat 4 (Debate CTA, 2-3s): Quick casual question to spark comments (e.g., "Would you watch that or skip it? Let me know.").
 
 Rules for each beat in "beats":
 - "highlight_tag": 1-2 uppercase words (e.g. "CONTROVERSY", "RIOT DRAMA", "THE FALLOUT", "YOUR TAKE?").

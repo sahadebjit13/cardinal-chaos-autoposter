@@ -34,10 +34,11 @@ class PostingConfig:
 @dataclass(frozen=True)
 class ReelConfig:
     tts_provider: str = "gemini"  # "gemini" | "edge"
-    gemini_voice: str = "Fenrir"
-    gemini_tts_style: str = "energetic, fast-paced gaming creator voice breaking dramatic news"
+    gemini_voice: str = "voice_pziuxq6owj6c"
+    gemini_tts_style: str = "casual, quick conversational pacing"
+    audio_tempo: float = 1.06
     voice: str = "en-US-BrianMultilingualNeural"
-    voice_rate: str = "+14%"
+    voice_rate: str = "+16%"
     fps: int = 30
     share_to_feed: bool = True
     trial_strategy: str = ""

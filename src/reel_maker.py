@@ -93,42 +93,43 @@ def _synthesize_gemini_tts(text: str, out_wav: Path, reel_config: ReelConfig) ->
     if not api_key:
         return False
 
-    client = genai.Client(api_key=api_key, http_options={"api_version": "v1beta"})
+    client = genai.Client(
+        api_key=api_key,
+        http_options={
+            "api_version": "v1beta",
+            "timeout": 45000,
+            "retry_options": {"attempts": 1},
+        },
+    )
+    voices_to_try = list(dict.fromkeys([reel_config.gemini_voice, "Puck"]))
     for model_name in ("gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts"):
-        try:
-            interaction = client.interactions.create(
-                model=model_name,
-                input=[
-                    {
-                        "type": "user_input",
-                        "content": [
-                            {
-                                "type": "text",
-                                "text": text,
-                                "annotations": [
-                                    {
-                                        "type": "speech_metadata",
-                                        "style": reel_config.gemini_tts_style,
-                                    }
-                                ],
-                            }
-                        ],
-                    }
-                ],
-                response_format={"type": "audio"},
-                generation_config={"speech_config": [{"voice": reel_config.gemini_voice}]},
-            )
-            audio = getattr(interaction, "output_audio", None)
-            if audio and getattr(audio, "data", None):
-                raw_bytes = (
-                    base64.b64decode(audio.data)
-                    if isinstance(audio.data, str)
-                    else bytes(audio.data)
+        for voice_id in voices_to_try:
+            try:
+                content_item: dict = {"type": "text", "text": text}
+                if reel_config.gemini_tts_style:
+                    content_item["annotations"] = [
+                        {
+                            "type": "speech_metadata",
+                            "style": reel_config.gemini_tts_style,
+                        }
+                    ]
+                interaction = client.interactions.create(
+                    model=model_name,
+                    input=[{"type": "user_input", "content": [content_item]}],
+                    response_format={"type": "audio"},
+                    generation_config={"speech_config": [{"voice": voice_id}]},
                 )
-                out_wav.write_bytes(raw_bytes)
-                return True
-        except Exception as exc:
-            logger.warning("Gemini TTS (%s) failed: %s", model_name, exc)
+                audio = getattr(interaction, "output_audio", None)
+                if audio and getattr(audio, "data", None):
+                    raw_bytes = (
+                        base64.b64decode(audio.data)
+                        if isinstance(audio.data, str)
+                        else bytes(audio.data)
+                    )
+                    out_wav.write_bytes(raw_bytes)
+                    return True
+            except Exception as exc:
+                logger.warning("Gemini TTS (%s, voice=%s) failed: %s", model_name, voice_id, exc)
     return False
 
 
@@ -140,7 +141,7 @@ def _detect_silence_midpoints(audio_path: Path) -> list[float]:
             "-i",
             str(audio_path),
             "-af",
-            "silencedetect=noise=-38dB:d=0.16",
+            "silencedetect=noise=-36dB:d=0.10",
             "-f",
             "null",
             "-",
@@ -200,7 +201,7 @@ def _synthesize_all_beats_tts(
 ) -> list[tuple[Path, float]]:
     """Synthesize narration for all beats (1 Gemini TTS call + silence split, or edge-tts fallback)."""
     narrations = [b.narration.strip() for b in beats]
-    combined_script = " <short pause> ".join(narrations)
+    combined_script = " ".join(narrations)
     raw_wav = tmp_dir / "full_raw.wav"
     trimmed_wav = tmp_dir / "full_trimmed.wav"
 
@@ -209,6 +210,15 @@ def _synthesize_all_beats_tts(
         used_gemini = _synthesize_gemini_tts(combined_script, raw_wav, reel_config)
 
     if used_gemini and raw_wav.exists():
+        tempo = max(0.85, min(1.35, float(reel_config.audio_tempo)))
+        af_parts = [
+            "silenceremove=start_periods=1:start_threshold=-42dB",
+            "areverse",
+            "silenceremove=start_periods=1:start_threshold=-42dB",
+            "areverse",
+        ]
+        if abs(tempo - 1.0) > 0.01:
+            af_parts.append(f"atempo={tempo:.2f}")
         subprocess.run(
             [
                 "ffmpeg",
@@ -216,7 +226,7 @@ def _synthesize_all_beats_tts(
                 "-i",
                 str(raw_wav),
                 "-af",
-                "silenceremove=start_periods=1:start_threshold=-42dB,areverse,silenceremove=start_periods=1:start_threshold=-42dB,areverse",
+                ",".join(af_parts),
                 str(trimmed_wav),
             ],
             check=True,
@@ -527,7 +537,7 @@ class ReelMaker:
 
             for idx, beat in enumerate(package.reel_beats):
                 audio_path, speech_dur = beat_audio_list[idx]
-                clip_dur = speech_dur + 0.22
+                clip_dur = speech_dur + 0.06
                 beats_with_timings.append((beat, timeline_cursor, timeline_cursor + speech_dur))
                 timeline_cursor += clip_dur
 
@@ -623,7 +633,7 @@ class ReelMaker:
                             f"[top][bot]vstack=inputs=2,"
                             f"drawbox=x=0:y={HALF_H - 2}:w={REEL_W}:h=4:color=0xFF3B5C@0.95:t=fill,"
                             f"format=yuv420p[v];"
-                            f"[2:a]apad=pad_dur=0.22,atrim=0:{clip_dur:.3f}[a]"
+                            f"[2:a]apad=pad_dur=0.06,atrim=0:{clip_dur:.3f}[a]"
                         ),
                         "-map",
                         "[v]",
