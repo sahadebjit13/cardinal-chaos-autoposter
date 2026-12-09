@@ -370,6 +370,31 @@ def _apply_top_and_bottom_scrims(img: Image.Image, bg_rgb: tuple[int, int, int])
     return Image.alpha_composite(img.convert("RGBA"), grad)
 
 
+def select_broll_clips(
+    broll_dir: Path,
+    count: int,
+    recent_used: list[str] | None = None,
+) -> list[Path]:
+    """Pick B-roll clips prioritizing unused files before rotating least-recently-used ones."""
+    if count <= 0 or not broll_dir.exists():
+        return []
+    all_clips = sorted(broll_dir.glob("*.mp4"))
+    if not all_clips:
+        return []
+
+    recent_list = recent_used or []
+    recent_set = set(recent_list)
+    fresh = [p for p in all_clips if p.name not in recent_set]
+    random.shuffle(fresh)
+
+    # Order previously-used clips from oldest-used to most-recently-used
+    rank = {name: idx for idx, name in enumerate(recent_list)}
+    older = sorted([p for p in all_clips if p.name in recent_set], key=lambda p: rank.get(p.name, -1))
+
+    ordered = fresh + older
+    return [ordered[i % len(ordered)] for i in range(count)]
+
+
 class ReelMaker:
     """Builds 1080x1920 split-screen gaming Reels with B-roll, dynamic captions, and Gemini TTS."""
 
@@ -381,6 +406,7 @@ class ReelMaker:
         self.secondary_rgb = _hex_to_rgb(brand.secondary_color)
         self.text_rgb = _hex_to_rgb(brand.text_color)
         self.muted_rgb = _hex_to_rgb(brand.muted_color)
+        self.last_used_broll: list[str] = []
 
     @staticmethod
     def _progress_bar_geometry(total_beats: int) -> tuple[int, int, int, int, int]:
@@ -506,16 +532,12 @@ class ReelMaker:
         draw.rectangle((0, HALF_H - 2, REEL_W, HALF_H + 2), fill=self.accent_rgb)
         return full
 
-    @staticmethod
-    def _discover_broll_clips() -> list[Path]:
-        broll_dir = Path("assets/broll")
-        if not broll_dir.exists():
-            return []
-        clips = sorted(broll_dir.glob("*.mp4"))
-        random.shuffle(clips)
-        return clips
-
-    def render_reel(self, package: PostPackage, output_dir: Path) -> Path:
+    def render_reel(
+        self,
+        package: PostPackage,
+        output_dir: Path,
+        recent_broll: list[str] | None = None,
+    ) -> Path:
         """Synthesize Gemini/edge TTS, compose split-screen B-roll MP4, and burn synced captions."""
         if not package.reel_beats:
             raise ValueError("Cannot render Reel: PostPackage has no reel_beats.")
@@ -523,7 +545,12 @@ class ReelMaker:
         output_dir.mkdir(parents=True, exist_ok=True)
         out_mp4 = output_dir / "reel.mp4"
         hero_visual = _download_visual(package.article.image_url, referer_url=package.article.url)
-        broll_clips = self._discover_broll_clips()
+        broll_clips = select_broll_clips(
+            Path("assets/broll"),
+            count=len(package.reel_beats),
+            recent_used=recent_broll,
+        )
+        self.last_used_broll = [p.name for p in broll_clips]
 
         with tempfile.TemporaryDirectory() as tmp:
             tmp_dir = Path(tmp)

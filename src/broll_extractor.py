@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 
@@ -82,6 +83,15 @@ def find_clean_segments(
     return segments
 
 
+def _next_broll_index(output_dir: Path) -> int:
+    highest = 0
+    for path in output_dir.glob("broll_*.mp4"):
+        m = re.search(r"broll_(\d+)$", path.stem)
+        if m:
+            highest = max(highest, int(m.group(1)))
+    return highest + 1
+
+
 def extract_broll_clips(
     video_path: Path,
     output_dir: Path,
@@ -92,9 +102,10 @@ def extract_broll_clips(
     """Extract caption-free 1080x960 B-roll MP4 clips from a source gameplay video."""
     output_dir.mkdir(parents=True, exist_ok=True)
     segments = find_clean_segments(video_path, clip_len=clip_len, max_clips=max_clips)
+    start_idx = _next_broll_index(output_dir)
     saved: list[Path] = []
-    for i, (start_t, end_t) in enumerate(segments, start=1):
-        out_path = output_dir / f"broll_{i:02d}.mp4"
+    for offset, (start_t, end_t) in enumerate(segments):
+        out_path = output_dir / f"broll_{start_idx + offset:02d}.mp4"
         subprocess.run(
             [
                 "ffmpeg",

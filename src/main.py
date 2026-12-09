@@ -132,9 +132,14 @@ def run_pipeline(args: argparse.Namespace) -> int:
     run_stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
     run_dir = args.output / f"{run_stamp}_{_slugify(package.headline)}"
 
+    reel_maker: ReelMaker | None = None
     if package.post_format == "reel":
         reel_maker = ReelMaker(settings.brand, settings.reel)
-        reel_path = reel_maker.render_reel(package, run_dir)
+        reel_path = reel_maker.render_reel(
+            package,
+            run_dir,
+            recent_broll=state.recent_broll_clips,
+        )
         rendered_files = [str(reel_path)]
     else:
         renderer = PostRenderer(settings.brand)
@@ -190,6 +195,8 @@ def run_pipeline(args: argparse.Namespace) -> int:
         post_format=package.post_format,
         instagram_media_id=media_id,
     )
+    if reel_maker is not None and reel_maker.last_used_broll:
+        state.record_broll_usage(reel_maker.last_used_broll)
     state.save(retention_days=settings.posting.history_retention_days)
     logger.info("State updated and saved to %s", args.state)
     return 0

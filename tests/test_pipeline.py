@@ -15,7 +15,7 @@ from src.broll_extractor import frame_has_caption_bar
 from src.config import AIConfig, BrandConfig, FeedConfig, InstagramConfig, PostingConfig, ReelConfig, load_settings
 from src.instagram import InstagramPublisher
 from src.news_fetcher import NewsArticle, _search_valorant_image, _steam_title_matches, fetch_article_details, fetch_recent_news
-from src.reel_maker import REEL_H, REEL_W, ReelMaker, build_synced_ass_subtitles, pick_beat_split_points
+from src.reel_maker import REEL_H, REEL_W, ReelMaker, build_synced_ass_subtitles, pick_beat_split_points, select_broll_clips
 from src.renderer import CANVAS_H, CANVAS_W, PostRenderer
 from src.state_manager import StateManager, normalize_url, title_similarity
 
@@ -391,3 +391,20 @@ def test_pick_beat_split_points_snaps_to_silence():
     assert windows[0] == (0.0, 2.95)
     assert windows[1] == (2.95, 7.6)
     assert windows[2] == (7.6, 12.0)
+
+
+def test_select_broll_clips_rotates_unused_first(tmp_path: Path):
+    for i in range(1, 9):
+        (tmp_path / f"broll_{i:02d}.mp4").write_bytes(b"mp4")
+
+    state = StateManager.load(tmp_path / "state.json")
+    pick1 = select_broll_clips(tmp_path, count=4, recent_used=state.recent_broll_clips)
+    assert len({p.name for p in pick1}) == 4
+
+    state.record_broll_usage([p.name for p in pick1])
+    state.save()
+    reloaded = StateManager.load(tmp_path / "state.json")
+
+    pick2 = select_broll_clips(tmp_path, count=4, recent_used=reloaded.recent_broll_clips)
+    assert len({p.name for p in pick2}) == 4
+    assert {p.name for p in pick1}.isdisjoint({p.name for p in pick2})

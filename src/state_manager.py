@@ -57,6 +57,7 @@ class StateManager:
     state_path: Path
     posted_articles: list[PostedRecord] = field(default_factory=list)
     last_post_at: str | None = None
+    recent_broll_clips: list[str] = field(default_factory=list)
 
     @classmethod
     def load(cls, state_path: Path) -> StateManager:
@@ -68,6 +69,7 @@ class StateManager:
             state_path=state_path,
             posted_articles=records,
             last_post_at=raw.get("last_post_at"),
+            recent_broll_clips=list(raw.get("recent_broll_clips", [])),
         )
 
     def save(self, retention_days: int = 30) -> None:
@@ -87,8 +89,16 @@ class StateManager:
         payload = {
             "posted_articles": [rec.__dict__ for rec in self.posted_articles],
             "last_post_at": self.last_post_at,
+            "recent_broll_clips": self.recent_broll_clips[-100:],
         }
         self.state_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+
+    def record_broll_usage(self, clip_names: list[str], max_history: int = 100) -> None:
+        for name in clip_names:
+            if name in self.recent_broll_clips:
+                self.recent_broll_clips.remove(name)
+            self.recent_broll_clips.append(name)
+        self.recent_broll_clips = self.recent_broll_clips[-max_history:]
 
     def is_duplicate(self, url: str, title: str, similarity_threshold: float = 0.55) -> bool:
         norm = normalize_url(url)
