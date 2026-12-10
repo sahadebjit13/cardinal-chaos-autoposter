@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 import json
 import logging
 import os
+import re
 from typing import Literal
 
 from google import genai
@@ -13,9 +14,40 @@ from google.genai import errors as genai_errors
 from google.genai import types
 
 from src.config import AIConfig, BrandConfig, PostingConfig
-from src.news_fetcher import NewsArticle, fetch_article_details, search_feature_image
+from src.news_fetcher import NewsArticle, _search_valorant_image, fetch_article_details, search_feature_image
 
 logger = logging.getLogger(__name__)
+
+_ENTITY_STOPWORDS = {
+    "so", "the", "this", "that", "they", "it", "is", "are", "was", "were", "can", "could",
+    "would", "should", "will", "just", "now", "here", "there", "but", "and", "or", "if",
+    "in", "on", "at", "for", "from", "with", "about", "after", "before", "why", "what",
+    "who", "how", "when", "drop", "let", "your", "our", "their", "his", "her", "its",
+    "valorant", "riot", "games", "vct", "gaming", "esports", "news", "update", "patch",
+    "red", "bull", "home", "ground", "players", "fans", "massive", "huge", "new",
+}
+
+
+def _find_entity_image_from_text(text: str, used_urls: set[str]) -> str | None:
+    """Extract Valorant agents or capitalized player/org names from beat text and find their photo."""
+    agent_hit = _search_valorant_image(text, exclude_urls=used_urls, include_maps=False)
+    if agent_hit and agent_hit not in used_urls:
+        used_urls.add(agent_hit)
+        return agent_hit
+
+    candidates: list[str] = []
+    for tok in re.findall(r"\b[A-Z][A-Za-z0-9']{1,}\b", text):
+        if tok.lower() in _ENTITY_STOPWORDS:
+            continue
+        if tok not in candidates:
+            candidates.append(tok)
+
+    for entity in candidates[:5]:
+        found = search_feature_image(entity, exclude_urls=used_urls)
+        if found and found not in used_urls:
+            used_urls.add(found)
+            return found
+    return None
 
 
 @dataclass
@@ -258,7 +290,11 @@ Rules for each beat in "beats":
 - "on_screen_title": 3-6 punchy words shown big on screen (no quotes).
 - "narration": Crisp natural spoken line (8-20 words). No emojis, no hashtags, no URLs.
 - "article_image_index": integer index from "Article Feature Images Available" matching this beat, or null.
-- "image_query": 2-4 word visual search query (e.g. "Valorant Clove", "Valorant Ascent", "Valorant VCT", "Counter-Strike 2") to fetch official game/agent/map art if article_image_index is null.
+- "image_query": Exact subject for the top frame of THIS beat if article_image_index is null. Be specific — NEVER write generic queries like "Valorant VCT", "Valorant", or "Valorant news":
+  * If talking about a Valorant agent (e.g. Clove, Jett, Waylay, Tejo, Reyna, Omen), write just the agent name (e.g. "Clove", "Waylay").
+  * If talking about a pro player, streamer, caster, or personality (e.g. TenZ, Kyedae, SicK, Aspas, Tarik, FNS), write ONLY that person's name (e.g. "Kyedae", "TenZ", "SicK").
+  * If talking about an esports team/org or company (e.g. NRG, ENVY, Sentinels, Riot Games), write that org's name (e.g. "NRG", "ENVY", "Sentinels").
+  * If talking about a specific skin bundle, weapon, or map (e.g. Kuronami, Vandal, Ascent), write that exact name.
 
 Rules for SEO "caption" & "hashtags":
 - "category_tag": 1-2 uppercase words ("VALORANT DRAMA", "CONTROVERSY", "PATCH NOTES", "VCT DRAMA", "GAMING NEWS").
@@ -287,13 +323,15 @@ Return strict JSON:
             narration = str(raw_beat.get("narration", "")).strip()
             if not (title and narration):
                 continue
-            fallback_q = article.title if idx == 0 else "Valorant"
             img_url = self._resolve_visual_url(
                 raw_beat,
                 details.images,
                 used_urls,
-                fallback_query=fallback_q if "valorant" in article.title.lower() else "",
             )
+            if img_url is None:
+                img_url = _find_entity_image_from_text(f"{title} {narration}", used_urls)
+            if img_url is None and idx == 0:
+                img_url = _find_entity_image_from_text(article.title, used_urls)
             if img_url is None and article.image_url and article.image_url not in used_urls:
                 img_url = article.image_url
                 used_urls.add(article.image_url)

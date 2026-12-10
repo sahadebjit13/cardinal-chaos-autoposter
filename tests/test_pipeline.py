@@ -10,11 +10,19 @@ from PIL import Image
 
 from google.genai import errors as genai_errors
 
-from src.agent import CarouselSlide, GamingNewsAgent, PostPackage, ReelBeat
+from src.agent import CarouselSlide, GamingNewsAgent, PostPackage, ReelBeat, _find_entity_image_from_text
 from src.broll_extractor import detect_vertical_gameplay_bounds, frame_has_caption_bar
 from src.config import AIConfig, BrandConfig, FeedConfig, InstagramConfig, PostingConfig, ReelConfig, YouTubeConfig, load_settings
 from src.instagram import InstagramPublisher
-from src.news_fetcher import NewsArticle, _search_valorant_image, _steam_title_matches, fetch_article_details, fetch_recent_news
+from src.news_fetcher import (
+    NewsArticle,
+    _search_liquipedia_image,
+    _search_valorant_image,
+    _steam_title_matches,
+    fetch_article_details,
+    fetch_recent_news,
+    resolve_article_url,
+)
 from src.reel_maker import REEL_H, REEL_W, ReelMaker, build_synced_ass_subtitles, pick_beat_split_points, select_broll_clips
 from src.renderer import CANVAS_H, CANVAS_W, PostRenderer
 from src.state_manager import StateManager, normalize_url, title_similarity
@@ -315,16 +323,72 @@ def test_instagram_publisher_trial_reel():
         assert "MANUAL" in first_call_payload["trial_params"]
 
 
-def test_valorant_visual_lookup_matches_agent(monkeypatch):
-    monkeypatch.setattr(
-        "src.news_fetcher._get_valorant_endpoint",
-        lambda ep: (
-            [{"displayName": "Clove", "fullPortrait": "https://media.valorant-api.com/clove.png"}]
-            if "agents" in ep
-            else []
-        ),
-    )
-    assert _search_valorant_image("Clove smoke nerf controversy") == "https://media.valorant-api.com/clove.png"
+def test_valorant_visual_lookup_matches_agent_and_skips_generic_maps(monkeypatch):
+    def fake_endpoint(ep: str):
+        if "agents" in ep:
+            return [
+                {"displayName": "Clove", "fullPortrait": "https://media.valorant-api.com/clove.png"},
+                {"displayName": "Omen", "fullPortrait": "https://media.valorant-api.com/omen.png"},
+            ]
+        if "playercards" in ep:
+            return [
+                {
+                    "displayName": "Clove Mastery Card",
+                    "largeArt": "https://media.valorant-api.com/clove_card_large.png",
+                    "wideArt": "https://media.valorant-api.com/clove_card_wide.png",
+                }
+            ]
+        if "maps" in ep:
+            return [{"displayName": "Ascent", "splash": "https://media.valorant-api.com/ascent.png"}]
+        return []
+
+    monkeypatch.setattr("src.news_fetcher._get_valorant_endpoint", fake_endpoint)
+    first = _search_valorant_image("Clove smoke nerf controversy")
+    assert first == "https://media.valorant-api.com/clove.png"
+    second = _search_valorant_image("Clove nerf", exclude_urls={first})
+    assert second == "https://media.valorant-api.com/clove_card_large.png"
+    # Word boundaries prevent false agent hits ("moment" != "Omen") and generic "Valorant VCT" must not return Ascent
+    assert _search_valorant_image("A massive moment for TenZ") is None
+    assert _search_valorant_image("Valorant VCT roster drama") is None
+
+
+def test_liquipedia_and_entity_photo_lookup(monkeypatch):
+    monkeypatch.setattr("src.news_fetcher._LIQUIPEDIA_CACHE", {})
+    with patch("src.news_fetcher.requests.get") as mock_get:
+        search_resp = MagicMock()
+        search_resp.json.return_value = {"query": {"search": [{"title": "Kyedae"}]}}
+        parse_resp = MagicMock()
+        parse_resp.json.return_value = {
+            "parse": {
+                "text": {
+                    "*": '<div class="infobox-image"><img src="/commons/images/kyedae.jpg"/></div>'
+                }
+            }
+        }
+        mock_get.side_effect = [search_resp, parse_resp]
+        img = _search_liquipedia_image("Valorant streamer Kyedae")
+        assert img == "https://liquipedia.net/commons/images/kyedae.jpg"
+
+    monkeypatch.setattr("src.news_fetcher._RESOLVED_GNEWS_CACHE", {})
+    with patch("src.news_fetcher.requests.get") as mock_get, patch("src.news_fetcher.requests.post") as mock_post:
+        g_resp = MagicMock(
+            text='<c-wiz data-p="%.@.1,2,3,4,5,6,&quot;a&quot;,&quot;b&quot;]"></c-wiz>'
+        )
+        b_resp = MagicMock(text=')]}\'\n\n[["wrb.fr","Fbv4je","[\\"garturlres\\",\\"https://publisher.example/story\\"]"]]')
+        mock_get.return_value = g_resp
+        mock_post.return_value = b_resp
+        assert (
+            resolve_article_url("https://news.google.com/rss/articles/CBMiTest")
+            == "https://publisher.example/story"
+        )
+
+    with patch("src.agent._search_valorant_image", return_value=None), patch(
+        "src.agent.search_feature_image", return_value="https://liquipedia.net/commons/images/tenz.jpg"
+    ) as mock_search:
+        used: set[str] = set()
+        found = _find_entity_image_from_text("TenZ announces major update", used)
+        assert found == "https://liquipedia.net/commons/images/tenz.jpg"
+        mock_search.assert_called_with("TenZ", exclude_urls=used)
 
 
 def test_reel_maker_renders_1080x1920_beat_frame():
@@ -353,6 +417,18 @@ def test_reel_maker_renders_1080x1920_beat_frame():
     frame = maker._render_beat_frame(pkg, beat, 0, 4, transparent_portrait, None)
     assert frame.size == (REEL_W, REEL_H)
     assert frame.mode == "RGB"
+
+    # Verify dark monochrome transparent logo + portrait face crop both render cleanly
+    dark_logo = Image.new("RGBA", (500, 300), (0, 0, 0, 0))
+    for x in range(100, 400):
+        for y in range(80, 220):
+            dark_logo.putpixel((x, y), (10, 10, 10, 255))
+    logo_frame = maker._render_beat_frame(pkg, beat, 1, 4, dark_logo, None)
+    assert logo_frame.size == (REEL_W, REEL_H)
+
+    tall_card = Image.new("RGB", (268, 640), (140, 80, 220))
+    card_frame = maker._render_beat_frame(pkg, beat, 2, 4, tall_card, None)
+    assert card_frame.size == (REEL_W, REEL_H)
 
 
 def test_build_synced_ass_subtitles_creates_chunked_events():

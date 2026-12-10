@@ -5,6 +5,7 @@ from __future__ import annotations
 from calendar import timegm
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+import json
 import logging
 import re
 from typing import Any
@@ -88,11 +89,74 @@ def _extract_rss_image(entry: Any, base_url: str) -> str | None:
     return None
 
 
-def fetch_og_image(article_url: str, timeout: int = 12) -> str | None:
-    """Fallback to scraping og:image or twitter:image from the article page."""
+_RESOLVED_GNEWS_CACHE: dict[str, str] = {}
+_LIQUIPEDIA_CACHE: dict[str, str | None] = {}
+
+_GENERIC_QUERY_NOISE = {
+    "valorant", "vct", "riot", "games", "game", "esports", "pro", "player",
+    "players", "streamer", "creator", "coach", "drama", "news", "update",
+    "updates", "patch", "nerf", "buff", "photo", "image", "face", "roster",
+    "controversy", "backlash", "cs2", "counter", "strike",
+}
+
+
+def resolve_article_url(article_url: str, timeout: int = 12) -> str:
+    """Resolve Google News RSS wrapper links to the underlying publisher URL."""
+    if not article_url or "news.google.com/rss/articles/" not in article_url:
+        return article_url
+    if article_url in _RESOLVED_GNEWS_CACHE:
+        return _RESOLVED_GNEWS_CACHE[article_url]
+    resolved = article_url
     try:
         resp = requests.get(article_url, headers=DEFAULT_HEADERS, timeout=timeout)
         resp.raise_for_status()
+        soup = BeautifulSoup(resp.text, "html.parser")
+        cwiz = soup.select_one("c-wiz[data-p]")
+        data_p = cwiz.get("data-p") if cwiz else ""
+        if data_p:
+            obj = json.loads(str(data_p).replace("%.@.", '["garturlreq",'))
+            payload = {
+                "f.req": json.dumps([[["Fbv4je", json.dumps(obj[:-6] + obj[-2:]), "null", "generic"]]])
+            }
+            batch = requests.post(
+                "https://news.google.com/_/DotsSplashUi/data/batchexecute",
+                headers={
+                    "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8",
+                    "User-Agent": DEFAULT_HEADERS["User-Agent"],
+                },
+                data=payload,
+                timeout=timeout,
+            )
+            batch.raise_for_status()
+            for line in batch.text.splitlines():
+                line = line.strip()
+                if not line.startswith("["):
+                    continue
+                try:
+                    outer = json.loads(line)
+                except ValueError:
+                    continue
+                for entry in outer:
+                    if isinstance(entry, list) and len(entry) >= 3 and entry[0] == "wrb.fr":
+                        candidate = json.loads(entry[2])[1]
+                        if isinstance(candidate, str) and candidate.startswith(("http://", "https://")):
+                            resolved = candidate
+                            break
+                if resolved != article_url:
+                    break
+    except Exception as exc:
+        logger.debug("Could not decode Google News URL %s: %s", article_url, exc)
+    _RESOLVED_GNEWS_CACHE[article_url] = resolved
+    return resolved
+
+
+def fetch_og_image(article_url: str, timeout: int = 12) -> str | None:
+    """Fallback to scraping og:image or twitter:image from the resolved article page."""
+    target_url = resolve_article_url(article_url, timeout=timeout)
+    try:
+        resp = requests.get(target_url, headers=DEFAULT_HEADERS, timeout=timeout)
+        resp.raise_for_status()
+        base_url = resp.url if isinstance(getattr(resp, "url", None), str) else target_url
         soup = BeautifulSoup(resp.text, "html.parser")
         for attr_key, attr_val in [
             ("property", "og:image"),
@@ -101,9 +165,9 @@ def fetch_og_image(article_url: str, timeout: int = 12) -> str | None:
         ]:
             tag = soup.find("meta", attrs={attr_key: attr_val})
             if tag and tag.get("content"):
-                return urljoin(article_url, str(tag["content"]).strip())
+                return urljoin(base_url, str(tag["content"]).strip())
     except Exception as exc:
-        logger.debug("Could not fetch og:image from %s: %s", article_url, exc)
+        logger.debug("Could not fetch og:image from %s: %s", target_url, exc)
     return None
 
 
@@ -147,10 +211,15 @@ def fetch_article_details(
     timeout: int = 12,
 ) -> ArticleDetails:
     """Fetch clean body paragraphs and inline feature images from an article page."""
+    target_url = resolve_article_url(article_url, timeout=timeout)
     try:
-        resp = requests.get(article_url, headers=DEFAULT_HEADERS, timeout=timeout)
+        resp = requests.get(target_url, headers=DEFAULT_HEADERS, timeout=timeout)
         resp.raise_for_status()
+        base_url = resp.url if isinstance(getattr(resp, "url", None), str) else target_url
         soup = BeautifulSoup(resp.text, "html.parser")
+        og_tag = soup.find("meta", attrs={"property": "og:image"}) or soup.find("meta", attrs={"name": "twitter:image"})
+        page_og = urljoin(base_url, str(og_tag["content"]).strip()) if og_tag and og_tag.get("content") else None
+
         for tag in soup(["script", "style", "nav", "footer", "aside", "header"]):
             tag.decompose()
         container = soup.find("article") or soup.body or soup
@@ -166,9 +235,12 @@ def fetch_article_details(
         seen_urls: set[str] = set()
         if hero_image_url:
             seen_urls.add(hero_image_url.split("?")[0])
+        elif page_og and _is_usable_article_image(page_og):
+            seen_urls.add(page_og.split("?")[0])
+            images.append(ArticleImage(url=page_og, caption="Article hero photo"))
 
         for img in container.find_all("img"):
-            raw_url = _pick_img_url(img, article_url)
+            raw_url = _pick_img_url(img, base_url)
             if not raw_url:
                 continue
             if not _is_usable_article_image(raw_url, img.get("width"), img.get("height")):
@@ -252,39 +324,179 @@ def _search_steam_image(query: str, timeout: int = 10) -> str | None:
     return None
 
 
-def _search_wikipedia_image(query: str, timeout: int = 10) -> str | None:
+def _strip_gaming_filler(query: str) -> str:
+    words = [w for w in re.findall(r"[A-Za-z0-9'._-]+", query) if w.lower() not in _GENERIC_QUERY_NOISE]
+    return " ".join(words).strip()
+
+
+def _matches_phrase(phrase: str, text_lower: str) -> bool:
+    if not phrase:
+        return False
+    return bool(re.search(rf"(?<![a-z0-9]){re.escape(phrase)}(?![a-z0-9])", text_lower))
+
+
+def _search_wikipedia_image(query: str, exclude_urls: set[str] | None = None, timeout: int = 10) -> str | None:
+    exclude = exclude_urls or set()
+    cleaned_entity = _strip_gaming_filler(query)
+    candidates = [cleaned_entity] if cleaned_entity and cleaned_entity.lower() != query.lower() else []
+    candidates.append(query)
+
+    for search_q in candidates:
+        try:
+            resp = requests.get(
+                "https://en.wikipedia.org/w/api.php",
+                params={
+                    "action": "query",
+                    "generator": "search",
+                    "gsrsearch": search_q,
+                    "gsrlimit": 3,
+                    "prop": "pageimages",
+                    "piprop": "thumbnail|original",
+                    "pithumbsize": 1200,
+                    "format": "json",
+                },
+                headers={"User-Agent": "CardinalChaosAutoposter/1.0 (https://github.com)"},
+                timeout=timeout,
+            )
+            resp.raise_for_status()
+            pages = (resp.json().get("query") or {}).get("pages") or {}
+            ordered = sorted(pages.values(), key=lambda p: p.get("index", 99))
+            q_tokens = set(re.findall(r"[a-z0-9]+", search_q.lower()))
+            for page in ordered:
+                page_title = str(page.get("title", "")).lower()
+                title_tokens = set(re.findall(r"[a-z0-9]+", page_title))
+                if q_tokens and len(q_tokens & title_tokens) / len(q_tokens) < 0.5:
+                    continue
+                thumb = (page.get("thumbnail") or {}).get("source")
+                orig = (page.get("original") or {}).get("source")
+                candidate = thumb or orig
+                if candidate and str(candidate) not in exclude and ".svg" not in str(candidate).lower():
+                    return str(candidate)
+        except Exception as exc:
+            logger.debug("Wikipedia image search failed for %r: %s", search_q, exc)
+    return None
+
+
+def _search_wikimedia_commons_image(
+    query: str,
+    exclude_urls: set[str] | None = None,
+    timeout: int = 10,
+) -> str | None:
+    exclude = exclude_urls or set()
+    search_q = _strip_gaming_filler(query) or query
     try:
         resp = requests.get(
-            "https://en.wikipedia.org/w/api.php",
+            "https://commons.wikimedia.org/w/api.php",
             params={
                 "action": "query",
                 "generator": "search",
-                "gsrsearch": query,
-                "gsrlimit": 3,
-                "prop": "pageimages",
-                "piprop": "thumbnail|original",
-                "pithumbsize": 1200,
+                "gsrnamespace": "6",
+                "gsrsearch": search_q,
+                "gsrlimit": 5,
+                "prop": "imageinfo",
+                "iiprop": "url|mime|dimensions",
+                "iiurlwidth": 1200,
                 "format": "json",
             },
             headers={"User-Agent": "CardinalChaosAutoposter/1.0 (https://github.com)"},
             timeout=timeout,
         )
         resp.raise_for_status()
-        pages = (resp.json().get("query") or {}).get("pages") or {}
-        ordered = sorted(pages.values(), key=lambda p: p.get("index", 99))
-        q_tokens = set(re.findall(r"[a-z0-9]+", query.lower()))
-        for page in ordered:
-            page_title = str(page.get("title", "")).lower()
-            title_tokens = set(re.findall(r"[a-z0-9]+", page_title))
-            if q_tokens and len(q_tokens & title_tokens) / len(q_tokens) < 0.5:
+        pages = sorted(
+            ((resp.json().get("query") or {}).get("pages") or {}).values(),
+            key=lambda p: p.get("index", 99),
+        )
+        for page in pages:
+            info = (page.get("imageinfo") or [{}])[0]
+            mime = str(info.get("mime", "")).lower()
+            if mime not in ("image/jpeg", "image/png", "image/webp"):
                 continue
-            thumb = (page.get("thumbnail") or {}).get("source")
-            orig = (page.get("original") or {}).get("source")
-            candidate = thumb or orig
-            if candidate and ".svg" not in str(candidate).lower():
-                return str(candidate)
+            width = int(info.get("thumbwidth") or info.get("width") or 0)
+            height = int(info.get("thumbheight") or info.get("height") or 0)
+            if width < 400 or height < 300:
+                continue
+            url = info.get("thumburl") or info.get("url")
+            if url and str(url) not in exclude:
+                return str(url)
     except Exception as exc:
-        logger.debug("Wikipedia image search failed for %r: %s", query, exc)
+        logger.debug("Wikimedia Commons search failed for %r: %s", search_q, exc)
+    return None
+
+
+_LIQUIPEDIA_PLACEHOLDER_PATTERNS = ("noimage", "placeholder", "silhouette", "mystery", "unknown_player")
+
+
+def _search_liquipedia_image(
+    query: str,
+    exclude_urls: set[str] | None = None,
+    timeout: int = 10,
+) -> str | None:
+    """Look up real player, streamer, caster, or esports org photos via Liquipedia MediaWiki API."""
+    exclude = exclude_urls or set()
+    cleaned_entity = _strip_gaming_filler(query)
+    if not cleaned_entity or len(cleaned_entity) < 2:
+        return None
+
+    q_lower = query.lower()
+    wikis = ["counterstrike", "valorant"] if any(k in q_lower for k in ("cs2", "counter-strike", "counter strike", "valve")) else ["valorant", "counterstrike"]
+    headers = {
+        "User-Agent": "CardinalChaosAutoposter/1.0 (https://github.com/sahadebjit13/cardinal-chaos-autoposter)",
+        "Accept-Encoding": "gzip",
+    }
+
+    for wiki in wikis:
+        cache_key = f"{wiki}:{cleaned_entity.lower()}"
+        if cache_key in _LIQUIPEDIA_CACHE:
+            cached = _LIQUIPEDIA_CACHE[cache_key]
+            if cached and cached not in exclude:
+                return cached
+            continue
+        try:
+            sr = requests.get(
+                f"https://liquipedia.net/{wiki}/api.php",
+                params={"action": "query", "list": "search", "srsearch": cleaned_entity, "srlimit": 3, "format": "json"},
+                headers=headers,
+                timeout=timeout,
+            )
+            sr.raise_for_status()
+            hits = (sr.json().get("query") or {}).get("search") or []
+            entity_tokens = set(re.findall(r"[a-z0-9]+", cleaned_entity.lower()))
+            chosen_title = None
+            for hit in hits:
+                title = str(hit.get("title", ""))
+                title_tokens = set(re.findall(r"[a-z0-9]+", title.lower()))
+                if entity_tokens and (entity_tokens & title_tokens):
+                    chosen_title = title
+                    break
+            if not chosen_title:
+                _LIQUIPEDIA_CACHE[cache_key] = None
+                continue
+
+            pr = requests.get(
+                f"https://liquipedia.net/{wiki}/api.php",
+                params={"action": "parse", "page": chosen_title, "prop": "text", "section": 0, "format": "json"},
+                headers=headers,
+                timeout=timeout,
+            )
+            pr.raise_for_status()
+            html = ((pr.json().get("parse") or {}).get("text") or {}).get("*", "")
+            soup = BeautifulSoup(html, "html.parser")
+            found_url: str | None = None
+            for img in soup.select(".infobox-image img"):
+                src = str(img.get("src") or "").strip()
+                if not src:
+                    continue
+                low = src.lower()
+                if low.endswith(".svg") or any(p in low for p in _LIQUIPEDIA_PLACEHOLDER_PATTERNS):
+                    continue
+                full_src = urljoin(f"https://liquipedia.net/{wiki}/", src)
+                found_url = full_src
+                break
+            _LIQUIPEDIA_CACHE[cache_key] = found_url
+            if found_url and found_url not in exclude:
+                return found_url
+        except Exception as exc:
+            logger.debug("Liquipedia (%s) lookup failed for %r: %s", wiki, cleaned_entity, exc)
     return None
 
 
@@ -307,47 +519,68 @@ def _get_valorant_endpoint(endpoint: str) -> list[dict[str, Any]]:
     return _VALORANT_CACHE[endpoint]
 
 
-def _search_valorant_image(query: str, exclude_urls: set[str] | None = None) -> str | None:
-    """Match Valorant agents, maps, or skin bundles from official valorant-api.com HD assets."""
+def _search_valorant_image(
+    query: str,
+    exclude_urls: set[str] | None = None,
+    include_maps: bool = True,
+) -> str | None:
+    """Match specific Valorant agents, player cards, skin bundles, weapons, or maps via valorant-api.com."""
     q_lower = query.lower()
-    tokens = set(re.findall(r"[a-z0-9]+", q_lower))
     exclude = exclude_urls or set()
 
+    matched_agent_names: list[str] = []
     for agent in _get_valorant_endpoint("agents?isPlayableCharacter=true"):
         name = str(agent.get("displayName", "")).lower()
-        img = agent.get("fullPortrait") or agent.get("displayIcon")
-        if name and img and img not in exclude and (name in q_lower or name in tokens):
-            return str(img)
+        aliases = [name] + (["kayo"] if name == "kay/o" else [])
+        if any(_matches_phrase(alias, q_lower) for alias in aliases):
+            matched_agent_names.append(name)
+            img = agent.get("fullPortrait") or agent.get("displayIcon")
+            if img and str(img) not in exclude:
+                return str(img)
 
-    for gmap in _get_valorant_endpoint("maps"):
-        name = str(gmap.get("displayName", "")).lower()
-        img = gmap.get("splash") or gmap.get("listViewIcon")
-        if name and img and img not in exclude and (name in q_lower or name in tokens):
-            return str(img)
+    # If the agent portrait was already used on an earlier beat, return official wide player cards of that agent
+    if matched_agent_names:
+        for card in _get_valorant_endpoint("playercards"):
+            cname = str(card.get("displayName", "")).lower()
+            if any(_matches_phrase(ag, cname) for ag in matched_agent_names):
+                img = card.get("largeArt") or card.get("wideArt")
+                if img and str(img) not in exclude:
+                    return str(img)
 
     for bundle in _get_valorant_endpoint("bundles"):
         name = str(bundle.get("displayName", "")).lower()
         img = bundle.get("displayIcon") or bundle.get("displayIcon2")
-        if name and len(name) > 3 and img and img not in exclude and name in q_lower:
+        if name and len(name) > 3 and img and str(img) not in exclude and _matches_phrase(name, q_lower):
             return str(img)
 
-    if "valorant" in tokens or "vct" in tokens or "riot" in tokens:
+    for weapon in _get_valorant_endpoint("weapons"):
+        name = str(weapon.get("displayName", "")).lower()
+        img = weapon.get("displayIcon")
+        if name and len(name) > 3 and img and str(img) not in exclude and _matches_phrase(name, q_lower):
+            return str(img)
+
+    if include_maps:
         for gmap in _get_valorant_endpoint("maps"):
-            img = gmap.get("splash")
-            if img and img not in exclude:
+            name = str(gmap.get("displayName", "")).lower()
+            img = gmap.get("splash") or gmap.get("listViewIcon")
+            if name and len(name) > 3 and img and str(img) not in exclude and _matches_phrase(name, q_lower):
                 return str(img)
+
     return None
 
 
 def search_feature_image(query: str, exclude_urls: set[str] | None = None) -> str | None:
-    """Find a free, high-resolution context image via Valorant API, Steam Store, or Wikipedia."""
+    """Find a topic-specific image: Valorant agent/bundle/weapon -> Liquipedia pro/org -> Wikipedia -> Map/Steam/Commons."""
     cleaned = " ".join(query.strip().split())
     if not cleaned:
         return None
     return (
-        _search_valorant_image(cleaned, exclude_urls=exclude_urls)
+        _search_valorant_image(cleaned, exclude_urls=exclude_urls, include_maps=False)
+        or _search_liquipedia_image(cleaned, exclude_urls=exclude_urls)
+        or _search_wikipedia_image(cleaned, exclude_urls=exclude_urls)
+        or _search_valorant_image(cleaned, exclude_urls=exclude_urls, include_maps=True)
         or _search_steam_image(cleaned)
-        or _search_wikipedia_image(cleaned)
+        or _search_wikimedia_commons_image(cleaned, exclude_urls=exclude_urls)
     )
 
 

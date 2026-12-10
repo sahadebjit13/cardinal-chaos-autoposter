@@ -15,7 +15,7 @@ import tempfile
 
 import edge_tts
 from google import genai
-from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageOps
+from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageOps, ImageStat
 import requests
 
 from src.agent import PostPackage, ReelBeat
@@ -40,9 +40,10 @@ HALF_H = 960
 def _download_visual(image_url: str | None, referer_url: str | None = None) -> Image.Image | None:
     if not image_url:
         return None
-    if "wikimedia.org" in image_url.lower():
+    low_url = image_url.lower()
+    if any(host in low_url for host in ("wikimedia.org", "wikipedia.org", "liquipedia.net")):
         headers = {
-            "User-Agent": "CardinalChaosAutoposter/1.0 (https://github.com)",
+            "User-Agent": "CardinalChaosAutoposter/1.0 (https://github.com/sahadebjit13/cardinal-chaos-autoposter)",
             "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
         }
     else:
@@ -438,16 +439,60 @@ class ReelMaker:
                     (REEL_W, HALF_H), Image.Resampling.LANCZOS
                 )
                 rgba_base = base.convert("RGBA")
-                fitted = ImageOps.contain(visual, (REEL_W - 80, HALF_H - 90), method=Image.Resampling.LANCZOS)
+                fitted = ImageOps.contain(visual, (REEL_W - 120, HALF_H - 220), method=Image.Resampling.LANCZOS)
                 px = (REEL_W - fitted.width) // 2
-                py = max(70, HALF_H - fitted.height)
+                py = max(130, (HALF_H - fitted.height) // 2)
+
+                # Give dark monochrome transparent logos (e.g. esports team crests) a light pill backdrop
+                alpha_mask = fitted.getchannel("A")
+                mean_luma = (
+                    ImageStat.Stat(fitted.convert("L"), mask=alpha_mask).mean[0]
+                    if alpha_mask.getbbox()
+                    else 255.0
+                )
+                if mean_luma < 75:
+                    pad_x, pad_y = 48, 36
+                    card_box = (
+                        max(40, px - pad_x),
+                        max(110, py - pad_y),
+                        min(REEL_W - 40, px + fitted.width + pad_x),
+                        min(HALF_H - 120, py + fitted.height + pad_y),
+                    )
+                    overlay = Image.new("RGBA", (REEL_W, HALF_H), (0, 0, 0, 0))
+                    odraw = ImageDraw.Draw(overlay, "RGBA")
+                    odraw.rounded_rectangle(card_box, radius=28, fill=(238, 242, 248, 242))
+                    rgba_base = Image.alpha_composite(rgba_base, overlay)
+                elif alpha_mask:
+                    fitted = ImageOps.contain(visual, (REEL_W - 80, HALF_H - 90), method=Image.Resampling.LANCZOS)
+                    px = (REEL_W - fitted.width) // 2
+                    py = max(70, HALF_H - fitted.height)
+
                 rgba_base.alpha_composite(fitted, (px, py))
                 canvas = rgba_base.convert("RGB")
             else:
-                canvas = ImageOps.fit(
-                    visual.convert("RGB"), (REEL_W, HALF_H), method=Image.Resampling.LANCZOS
-                )
-                canvas = ImageEnhance.Contrast(canvas).enhance(1.06)
+                rgb_vis = visual.convert("RGB")
+                aspect = rgb_vis.width / max(1, rgb_vis.height)
+                if aspect < 0.65 or aspect > 2.2:
+                    blur_bg = ImageOps.fit(rgb_vis, (REEL_W, HALF_H), method=Image.Resampling.LANCZOS)
+                    blur_bg = ImageEnhance.Brightness(blur_bg.filter(ImageFilter.GaussianBlur(24))).enhance(0.42)
+                    fg = ImageOps.contain(rgb_vis, (REEL_W - 140, HALF_H - 220), method=Image.Resampling.LANCZOS)
+                    bx = (REEL_W - fg.width) // 2
+                    by = max(120, (HALF_H - fg.height) // 2)
+                    blur_bg.paste(fg, (bx, by))
+                    canvas = ImageEnhance.Contrast(blur_bg).enhance(1.06)
+                elif rgb_vis.height >= rgb_vis.width * 0.85:
+                    canvas = ImageOps.fit(
+                        rgb_vis,
+                        (REEL_W, HALF_H),
+                        method=Image.Resampling.LANCZOS,
+                        centering=(0.5, 0.22),
+                    )
+                    canvas = ImageEnhance.Contrast(canvas).enhance(1.06)
+                else:
+                    canvas = ImageOps.fit(
+                        rgb_vis, (REEL_W, HALF_H), method=Image.Resampling.LANCZOS
+                    )
+                    canvas = ImageEnhance.Contrast(canvas).enhance(1.06)
         else:
             canvas = _build_fallback_background(self.bg_rgb, self.accent_rgb).resize(
                 (REEL_W, HALF_H), Image.Resampling.LANCZOS
