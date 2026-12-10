@@ -77,7 +77,7 @@ def _resolve_credentials_dir(credentials_dir: Path | str | None) -> Path:
 
 
 def get_youtube_auth_status(
-    credentials_dir: Path | str = "credentials",
+    credentials_dir: Path | str | None = None,
     client_id: str | None = None,
     client_secret: str | None = None,
     refresh_token: str | None = None,
@@ -133,7 +133,7 @@ def get_youtube_auth_status(
     }
 
 
-def run_oauth_login(credentials_dir: Path | str = "credentials") -> dict:
+def run_oauth_login(credentials_dir: Path | str | None = None) -> dict:
     """Run local InstalledAppFlow browser auth, save credentials/youtube_token.json, and print GitHub Secrets."""
     load_dotenv()
     cred_dir = _resolve_credentials_dir(credentials_dir)
