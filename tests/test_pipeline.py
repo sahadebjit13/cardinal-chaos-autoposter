@@ -12,12 +12,13 @@ from google.genai import errors as genai_errors
 
 from src.agent import CarouselSlide, GamingNewsAgent, PostPackage, ReelBeat
 from src.broll_extractor import detect_vertical_gameplay_bounds, frame_has_caption_bar
-from src.config import AIConfig, BrandConfig, FeedConfig, InstagramConfig, PostingConfig, ReelConfig, load_settings
+from src.config import AIConfig, BrandConfig, FeedConfig, InstagramConfig, PostingConfig, ReelConfig, YouTubeConfig, load_settings
 from src.instagram import InstagramPublisher
 from src.news_fetcher import NewsArticle, _search_valorant_image, _steam_title_matches, fetch_article_details, fetch_recent_news
 from src.reel_maker import REEL_H, REEL_W, ReelMaker, build_synced_ass_subtitles, pick_beat_split_points, select_broll_clips
 from src.renderer import CANVAS_H, CANVAS_W, PostRenderer
 from src.state_manager import StateManager, normalize_url, title_similarity
+from src.youtube import YouTubePublisher, build_youtube_metadata
 
 
 def test_url_normalization_and_title_similarity():
@@ -424,3 +425,59 @@ def test_detect_vertical_gameplay_bounds_ignores_caption_bars():
     y_top, y_bot = bounds
     assert 220 <= y_top <= 240
     assert 720 <= y_bot <= 740
+
+
+def test_youtube_metadata_and_webhook_and_direct_upload(tmp_path: Path):
+    article = NewsArticle(
+        title="Valorant Patch Notes Break Ranked",
+        url="https://example.com/val-patch",
+        source="Dexerto Valorant",
+        published_at=datetime.now(timezone.utc),
+        summary="Big patch.",
+    )
+    pkg = PostPackage(
+        article=article,
+        post_format="reel",
+        category_tag="PATCH NOTES",
+        headline="Riot Just Nerfed Clove Again In Valorant",
+        subheadline="Players react to new patch.",
+        caption="Riot changed Clove smoke cooldowns.",
+        hashtags=["#Valorant", "#RiotGames", "#Clove"],
+    )
+    meta = build_youtube_metadata(pkg)
+    assert meta["title"].endswith("#Shorts")
+    assert len(meta["title"]) <= 100
+    assert "Valorant" in meta["tags"]
+
+    # Webhook mode
+    yt_hook = YouTubePublisher(YouTubeConfig(mode="webhook"), webhook_url="https://hook.example.com/yt")
+    with patch("src.youtube.requests.post") as mock_post:
+        mock_resp = MagicMock(ok=True)
+        mock_resp.json.return_value = {"video_id": "yt_hook_123"}
+        mock_post.return_value = mock_resp
+        vid = yt_hook.publish(tmp_path / "dummy.mp4", "https://cdn.example.com/reel.mp4", pkg)
+        assert vid == "yt_hook_123"
+        assert mock_post.call_args.kwargs["json"]["video_url"] == "https://cdn.example.com/reel.mp4"
+
+    # Direct OAuth2 resumable mode
+    mp4 = tmp_path / "reel.mp4"
+    mp4.write_bytes(b"fake_mp4_bytes")
+    yt_direct = YouTubePublisher(
+        YouTubeConfig(mode="direct"),
+        client_id="cid",
+        client_secret="csec",
+        refresh_token="rtok",
+    )
+    with patch("src.youtube.requests.post") as mock_post, patch("src.youtube.requests.put") as mock_put:
+        tok_resp = MagicMock(ok=True)
+        tok_resp.json.return_value = {"access_token": "yt_access_tok"}
+        init_resp = MagicMock(ok=True, headers={"Location": "https://upload.youtube.com/resumable/1"})
+        mock_post.side_effect = [tok_resp, init_resp]
+
+        put_resp = MagicMock(ok=True)
+        put_resp.json.return_value = {"id": "yt_vid_999"}
+        mock_put.return_value = put_resp
+
+        vid = yt_direct.publish(mp4, None, pkg)
+        assert vid == "yt_vid_999"
+        assert mock_put.call_args.args[0] == "https://upload.youtube.com/resumable/1"

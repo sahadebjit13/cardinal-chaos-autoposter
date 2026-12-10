@@ -45,6 +45,13 @@ instagram:
   container_poll_interval_sec: 5
   container_poll_timeout_sec: 300
 
+youtube:
+  enabled: true
+  mode: "auto" # "auto", "direct" (YouTube Data API v3), or "webhook" (Make/Zapier)
+  category_id: "20" # 20 = Gaming
+  privacy_status: "public"
+  made_for_kids: false
+
 feeds:
   - name: "Dexerto Valorant"
     url: "https://www.dexerto.com/valorant/feed/"

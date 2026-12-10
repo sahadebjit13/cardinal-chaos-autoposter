@@ -66,6 +66,15 @@ class InstagramConfig:
 
 
 @dataclass(frozen=True)
+class YouTubeConfig:
+    enabled: bool = True
+    mode: str = "auto"  # "auto" | "direct" | "webhook"
+    category_id: str = "20"  # 20 = Gaming
+    privacy_status: str = "public"
+    made_for_kids: bool = False
+
+
+@dataclass(frozen=True)
 class FeedConfig:
     name: str
     url: str
@@ -79,6 +88,7 @@ class Settings:
     reel: ReelConfig = field(default_factory=ReelConfig)
     ai: AIConfig = field(default_factory=AIConfig)
     instagram: InstagramConfig = field(default_factory=InstagramConfig)
+    youtube: YouTubeConfig = field(default_factory=YouTubeConfig)
     feeds: list[FeedConfig] = field(default_factory=list)
 
 
@@ -108,5 +118,6 @@ def load_settings(config_path: Path) -> Settings:
         reel=_build_section(ReelConfig, raw.get("reel")),
         ai=_build_section(AIConfig, raw.get("ai")),
         instagram=_build_section(InstagramConfig, raw.get("instagram")),
+        youtube=_build_section(YouTubeConfig, raw.get("youtube")),
         feeds=feeds,
     )

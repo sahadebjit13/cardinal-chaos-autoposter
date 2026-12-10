@@ -20,6 +20,7 @@ from src.reel_maker import ReelMaker
 from src.renderer import PostRenderer
 from src.state_manager import StateManager
 from src.uploader import upload_slides, upload_video
+from src.youtube import YouTubePublisher
 
 logging.basicConfig(
     level=logging.INFO,
@@ -172,8 +173,10 @@ def run_pipeline(args: argparse.Namespace) -> int:
         return 0
 
     publisher = InstagramPublisher(settings.instagram)
+    yt_video_id: str | None = None
     if package.post_format == "reel":
-        video_url = upload_video(Path(rendered_files[0]))
+        video_path = Path(rendered_files[0])
+        video_url = upload_video(video_path)
         logger.info("Uploaded Reel MP4 to Cloudinary: %s", video_url)
         trial = settings.reel.trial_strategy.strip() or None
         media_id = publisher.publish_reel(
@@ -182,11 +185,20 @@ def run_pipeline(args: argparse.Namespace) -> int:
             trial_strategy=trial,  # type: ignore[arg-type]
             share_to_feed=settings.reel.share_to_feed,
         )
+        logger.info("Successfully published to Instagram! Media ID: %s", media_id)
+
+        yt_publisher = YouTubePublisher(settings.youtube)
+        if yt_publisher.is_configured():
+            try:
+                yt_video_id = yt_publisher.publish(video_path, video_url, package)
+                logger.info("Successfully published Short to YouTube! Video ID: %s", yt_video_id)
+            except Exception as exc:
+                logger.error("YouTube Shorts upload failed (Instagram succeeded): %s", exc)
     else:
         public_urls = upload_slides([Path(p) for p in rendered_files])
         logger.info("Uploaded %d slide(s) to public HTTPS host.", len(public_urls))
         media_id = publisher.publish(public_urls, package.full_caption)
-    logger.info("Successfully published to Instagram! Media ID: %s", media_id)
+        logger.info("Successfully published to Instagram! Media ID: %s", media_id)
 
     state.record_post(
         url=selected.url,
@@ -194,6 +206,7 @@ def run_pipeline(args: argparse.Namespace) -> int:
         source=selected.source,
         post_format=package.post_format,
         instagram_media_id=media_id,
+        youtube_video_id=yt_video_id,
     )
     if reel_maker is not None and reel_maker.last_used_broll:
         state.record_broll_usage(reel_maker.last_used_broll)

@@ -50,6 +50,7 @@ class PostedRecord:
     posted_at: str
     post_format: str = "single"
     instagram_media_id: str | None = None
+    youtube_video_id: str | None = None
 
 
 @dataclass
@@ -153,6 +154,7 @@ class StateManager:
         source: str,
         post_format: str,
         instagram_media_id: str | None = None,
+        youtube_video_id: str | None = None,
         now: datetime | None = None,
     ) -> None:
         now = now or datetime.now(timezone.utc)
@@ -166,6 +168,7 @@ class StateManager:
                 posted_at=iso,
                 post_format=post_format,
                 instagram_media_id=instagram_media_id,
+                youtube_video_id=youtube_video_id,
             )
         )
         self.last_post_at = iso
