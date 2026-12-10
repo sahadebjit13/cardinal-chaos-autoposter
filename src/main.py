@@ -190,8 +190,14 @@ def run_pipeline(args: argparse.Namespace) -> int:
         yt_publisher = YouTubePublisher(settings.youtube)
         if yt_publisher.is_configured():
             try:
-                yt_video_id = yt_publisher.publish(video_path, video_url, package)
-                logger.info("Successfully published Short to YouTube! Video ID: %s", yt_video_id)
+                yt_result = yt_publisher.publish(video_path, package)
+                yt_video_id = yt_result.video_id
+                logger.info(
+                    "Successfully published Short to YouTube (%s): %s | Studio: %s",
+                    yt_result.privacy_status,
+                    yt_result.url,
+                    yt_result.studio_url,
+                )
             except Exception as exc:
                 logger.error("YouTube Shorts upload failed (Instagram succeeded): %s", exc)
     else:

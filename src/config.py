@@ -68,10 +68,11 @@ class InstagramConfig:
 @dataclass(frozen=True)
 class YouTubeConfig:
     enabled: bool = True
-    mode: str = "auto"  # "auto" | "direct" | "webhook"
     category_id: str = "20"  # 20 = Gaming
     privacy_status: str = "public"
     made_for_kids: bool = False
+    default_language: str = "en"
+    credentials_dir: str = "credentials"
 
 
 @dataclass(frozen=True)

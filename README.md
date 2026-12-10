@@ -84,20 +84,16 @@ In your GitHub repo: **Settings → Secrets and variables → Actions → New re
 | `CLOUDINARY_API_KEY` | Your Cloudinary API key (if using Cloudinary) |
 | `CLOUDINARY_API_SECRET` | Your Cloudinary API secret (if using Cloudinary) |
 | `IMGBB_API_KEY` | Your ImgBB key (only if `IMAGE_HOST=imgbb`) |
-| `YOUTUBE_WEBHOOK_URL` | *(Optional)* Make/Zapier webhook URL for Public YouTube Shorts |
-| `YOUTUBE_CLIENT_ID` | *(Optional)* Google OAuth Client ID for Direct YouTube API v3 |
-| `YOUTUBE_CLIENT_SECRET` | *(Optional)* Google OAuth Client Secret for Direct YouTube API v3 |
-| `YOUTUBE_REFRESH_TOKEN` | *(Optional)* Refresh token from `python -m src.youtube --auth` |
+| `YOUTUBE_CLIENT_ID` | *(Optional)* Google Desktop OAuth Client ID for YouTube Data API v3 |
+| `YOUTUBE_CLIENT_SECRET` | *(Optional)* Google Desktop OAuth Client Secret for YouTube Data API v3 |
+| `YOUTUBE_REFRESH_TOKEN` | *(Optional)* Refresh token saved by `python -m src.youtube --auth` |
 
-### 6. Optional: Cross-Post to YouTube Shorts
-Because every generated Reel is already `1080×1920` (9:16), the pipeline automatically cross-posts to YouTube Shorts whenever either option below is configured:
-- **Option A — Make / Zapier Webhook (Recommended, Public Shorts Immediately):**
-  1. Create a free scenario/Zap: **Custom Webhook trigger** → **HTTP Get a file** (`video_url`) → **YouTube: Upload a Video** (Title: `title`, Description: `description`, Tags: `tags`, Privacy: `public`).
-  2. Add the webhook URL as `YOUTUBE_WEBHOOK_URL` in GitHub Secrets.
-- **Option B — Direct YouTube Data API v3 (`youtube.mode: "direct"` or `"auto"`):**
-  1. In [Google Cloud Console](https://console.cloud.google.com/), enable **YouTube Data API v3** and create a **Desktop app** OAuth Client ID.
-  2. Set OAuth consent screen to **In Production** (so the refresh token does not expire after 7 days) and run `python -m src.youtube --auth` locally to generate `YOUTUBE_REFRESH_TOKEN`.
-  3. *(Note: Google locks direct `videos.insert` uploads to **Private** until your Google Cloud project completes YouTube's free API Services Compliance Audit.)*
+### 6. Optional: Cross-Post to YouTube Shorts (YouTube Data API v3)
+Because every generated Reel is already `1080×1920` (9:16), the pipeline automatically uploads it to YouTube Shorts using the official `google-api-python-client` SDK whenever YouTube OAuth credentials are configured:
+1. In [Google Cloud Console](https://console.cloud.google.com/), enable **YouTube Data API v3** and download a **Desktop app** OAuth Client JSON to `credentials/client_secrets.json` (gitignored).
+2. Set your OAuth consent screen to **In Production** (so the refresh token does not expire after 7 days), then run `python -m src.youtube --auth` locally to authorize your YouTube channel and save `credentials/youtube_token.json`.
+3. Add the printed `YOUTUBE_CLIENT_ID`, `YOUTUBE_CLIENT_SECRET`, and `YOUTUBE_REFRESH_TOKEN` to GitHub Repository Secrets for cloud runs in Actions.
+   *(Note: Unverified Google Cloud projects created after July 28, 2020 have `videos.insert` uploads set to **Private** by YouTube until the project clears Google's free API Services Compliance Audit.)*
 
 ### 7. Customize Your Brand & Feeds
 Edit [config/settings.yaml](config/settings.yaml) to set:

@@ -427,7 +427,7 @@ def test_detect_vertical_gameplay_bounds_ignores_caption_bars():
     assert 720 <= y_bot <= 740
 
 
-def test_youtube_metadata_and_webhook_and_direct_upload(tmp_path: Path):
+def test_youtube_metadata_and_data_api_v3_upload(tmp_path: Path):
     article = NewsArticle(
         title="Valorant Patch Notes Break Ranked",
         url="https://example.com/val-patch",
@@ -449,35 +449,70 @@ def test_youtube_metadata_and_webhook_and_direct_upload(tmp_path: Path):
     assert len(meta["title"]) <= 100
     assert "Valorant" in meta["tags"]
 
-    # Webhook mode
-    yt_hook = YouTubePublisher(YouTubeConfig(mode="webhook"), webhook_url="https://hook.example.com/yt")
-    with patch("src.youtube.requests.post") as mock_post:
-        mock_resp = MagicMock(ok=True)
-        mock_resp.json.return_value = {"video_id": "yt_hook_123"}
-        mock_post.return_value = mock_resp
-        vid = yt_hook.publish(tmp_path / "dummy.mp4", "https://cdn.example.com/reel.mp4", pkg)
-        assert vid == "yt_hook_123"
-        assert mock_post.call_args.kwargs["json"]["video_url"] == "https://cdn.example.com/reel.mp4"
-
-    # Direct OAuth2 resumable mode
     mp4 = tmp_path / "reel.mp4"
     mp4.write_bytes(b"fake_mp4_bytes")
-    yt_direct = YouTubePublisher(
-        YouTubeConfig(mode="direct"),
+
+    # 1. Env-var credentials (GitHub Actions mode)
+    yt_env = YouTubePublisher(
+        YouTubeConfig(privacy_status="public", credentials_dir=str(tmp_path / "creds")),
         client_id="cid",
         client_secret="csec",
         refresh_token="rtok",
     )
-    with patch("src.youtube.requests.post") as mock_post, patch("src.youtube.requests.put") as mock_put:
-        tok_resp = MagicMock(ok=True)
-        tok_resp.json.return_value = {"access_token": "yt_access_tok"}
-        init_resp = MagicMock(ok=True, headers={"Location": "https://upload.youtube.com/resumable/1"})
-        mock_post.side_effect = [tok_resp, init_resp]
+    assert yt_env.is_configured()
 
-        put_resp = MagicMock(ok=True)
-        put_resp.json.return_value = {"id": "yt_vid_999"}
-        mock_put.return_value = put_resp
+    fake_creds = MagicMock(valid=True, expired=False)
+    fake_insert_req = MagicMock()
+    fake_insert_req.next_chunk.side_effect = [
+        (MagicMock(progress=lambda: 0.5), None),
+        (None, {"id": "yt_vid_999", "status": {"privacyStatus": "public"}}),
+    ]
+    fake_youtube = MagicMock()
+    fake_youtube.videos.return_value.insert.return_value = fake_insert_req
 
-        vid = yt_direct.publish(mp4, None, pkg)
-        assert vid == "yt_vid_999"
-        assert mock_put.call_args.args[0] == "https://upload.youtube.com/resumable/1"
+    with patch("src.youtube.Credentials", return_value=fake_creds), patch(
+        "src.youtube.build", return_value=fake_youtube
+    ) as mock_build, patch("src.youtube.MediaFileUpload") as mock_media:
+        result = yt_env.publish(mp4, pkg)
+
+    assert result.video_id == "yt_vid_999"
+    assert result.url == "https://www.youtube.com/shorts/yt_vid_999"
+    assert result.studio_url == "https://studio.youtube.com/video/yt_vid_999/edit"
+    assert result.privacy_status == "public"
+    mock_build.assert_called_once_with("youtube", "v3", credentials=fake_creds)
+    mock_media.assert_called_once_with(
+        str(mp4), mimetype="video/mp4", chunksize=8 * 1024 * 1024, resumable=True
+    )
+    insert_kwargs = fake_youtube.videos.return_value.insert.call_args.kwargs
+    assert insert_kwargs["part"] == "snippet,status"
+    assert insert_kwargs["body"]["snippet"]["categoryId"] == "20"
+    assert insert_kwargs["body"]["status"]["privacyStatus"] == "public"
+
+    # 2. Local credentials/youtube_token.json mode (9-Minute Breakdown style)
+    creds_dir = tmp_path / "local_creds"
+    creds_dir.mkdir()
+    token_file = creds_dir / "youtube_token.json"
+    token_file.write_text('{"refresh_token": "r1"}', encoding="utf-8")
+
+    yt_local = YouTubePublisher(
+        YouTubeConfig(privacy_status="private", credentials_dir=str(creds_dir)),
+        client_id="",
+        client_secret="",
+        refresh_token="",
+    )
+    assert yt_local.is_configured()
+
+    file_creds = MagicMock(valid=True, expired=True, refresh_token="r1")
+    file_creds.to_json.return_value = '{"refresh_token": "r1", "token": "refreshed"}'
+    with patch("src.youtube.Credentials.from_authorized_user_file", return_value=file_creds), patch(
+        "src.youtube.Request"
+    ), patch("src.youtube.build", return_value=fake_youtube), patch("src.youtube.MediaFileUpload"):
+        fake_insert_req.next_chunk.side_effect = [
+            (None, {"id": "yt_local_456", "status": {"privacyStatus": "private"}})
+        ]
+        res_local = yt_local.publish(mp4, pkg)
+
+    file_creds.refresh.assert_called_once()
+    assert "refreshed" in token_file.read_text(encoding="utf-8")
+    assert res_local.video_id == "yt_local_456"
+    assert res_local.privacy_status == "private"

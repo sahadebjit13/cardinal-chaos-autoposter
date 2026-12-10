@@ -7,4 +7,5 @@ output/
 assets/fonts/*.ttf
 assets/raw_gameplay/*
 !assets/raw_gameplay/README.md
+credentials/
 .pytest_cache/
