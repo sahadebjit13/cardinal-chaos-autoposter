@@ -523,7 +523,9 @@ def test_youtube_metadata_and_data_api_v3_upload(tmp_path: Path):
     meta = build_youtube_metadata(pkg)
     assert meta["title"].endswith("#Shorts")
     assert len(meta["title"]) <= 100
-    assert "Valorant" in meta["tags"]
+    assert "#valorant #shorts #valorantupdates" in meta["description"]
+    assert "valorant" in meta["tags"]
+    assert "valorantupdates" in meta["tags"]
 
     mp4 = tmp_path / "reel.mp4"
     mp4.write_bytes(b"fake_mp4_bytes")

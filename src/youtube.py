@@ -54,7 +54,7 @@ def build_youtube_metadata(package: PostPackage) -> dict:
     else:
         title = raw_title[:100]
 
-    clean_tags: list[str] = ["Valorant", "GamingNews", "Shorts"]
+    clean_tags: list[str] = ["valorant", "shorts", "valorantupdates"]
     seen = {t.lower() for t in clean_tags}
     total_chars = sum(len(t) for t in clean_tags)
     for raw in package.hashtags:
@@ -67,7 +67,10 @@ def build_youtube_metadata(package: PostPackage) -> dict:
         seen.add(cleaned.lower())
         total_chars += len(cleaned)
 
-    description = f"{package.full_caption}\n\n#Shorts"[:5000]
+    base_caption = (package.caption or "").strip()
+    source_line = f"Source: {package.article.source}".strip() if package.article.source else ""
+    yt_hashtags = "#valorant #shorts #valorantupdates"
+    description = "\n\n".join(p for p in (base_caption, source_line, yt_hashtags) if p)[:5000]
     return {
         "title": title[:100],
         "description": description,
