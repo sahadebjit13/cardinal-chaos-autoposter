@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import argparse
 from dataclasses import dataclass
+from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 import logging
 import os
 from pathlib import Path
+from urllib.parse import parse_qs, urlparse
+import webbrowser
 
 from dotenv import load_dotenv
 from google.auth.transport.requests import Request
@@ -140,7 +143,11 @@ def run_oauth_login(credentials_dir: Path | str | None = None) -> dict:
     secrets_path = cred_dir / "client_secrets.json"
     token_path = cred_dir / "youtube_token.json"
 
+    registered_web_uris: list[str] = []
     if secrets_path.exists():
+        raw_secrets = json.loads(secrets_path.read_text(encoding="utf-8"))
+        if "web" in raw_secrets:
+            registered_web_uris = list(raw_secrets["web"].get("redirect_uris") or [])
         flow = InstalledAppFlow.from_client_secrets_file(str(secrets_path), SCOPES)
     else:
         client_id = os.environ.get("YOUTUBE_CLIENT_ID", "").strip() or input("Enter YOUTUBE_CLIENT_ID: ").strip()
@@ -159,7 +166,83 @@ def run_oauth_login(credentials_dir: Path | str | None = None) -> dict:
         }
         flow = InstalledAppFlow.from_client_config(client_config, SCOPES)
 
-    creds = flow.run_local_server(port=0, prompt="consent")
+    callback_result: dict[str, str] = {}
+
+    class _OAuthCallbackHandler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            query = parse_qs(urlparse(self.path).query)
+            if "code" in query:
+                callback_result["code"] = query["code"][0]
+                callback_result["state"] = (query.get("state") or [""])[0]
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.end_headers()
+                self.wfile.write(
+                    b"<h2>YouTube authorization complete! You can close this tab and return to your assistant.</h2>"
+                )
+            elif "error" in query:
+                callback_result["error"] = query["error"][0]
+                self.send_response(400)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.end_headers()
+                self.wfile.write(f"<h2>Authorization error: {callback_result['error']}</h2>".encode("utf-8"))
+            else:
+                # Ignore /favicon.ico or prefetch requests without terminating the listener
+                self.send_response(204)
+                self.end_headers()
+
+        def log_message(self, format: str, *args: object) -> None:
+            return
+
+    server: HTTPServer | None = None
+    chosen_redirect_uri = ""
+    if registered_web_uris:
+        # Prefer non-busy ports first (e.g. 8766 before 8765) and localhost over 127.0.0.1
+        ordered_uris = sorted(
+            registered_web_uris,
+            key=lambda u: (0 if urlparse(u).port != 8765 else 1, 0 if urlparse(u).hostname == "localhost" else 1),
+        )
+        for uri in ordered_uris:
+            parsed = urlparse(uri)
+            if parsed.hostname not in ("localhost", "127.0.0.1") or not parsed.port:
+                continue
+            try:
+                server = HTTPServer(("127.0.0.1", parsed.port), _OAuthCallbackHandler)
+                chosen_redirect_uri = uri
+                break
+            except OSError:
+                continue
+        if server is None:
+            raise YouTubePublishError(
+                f"Registered web OAuth callback port(s) {registered_web_uris} are already in use "
+                "(e.g. by another local server on port 8765). Close it temporarily or add a second redirect URI "
+                "(such as http://localhost:8766/callback) in Google Cloud Console."
+            )
+    else:
+        server = HTTPServer(("127.0.0.1", 0), _OAuthCallbackHandler)
+        chosen_redirect_uri = f"http://localhost:{server.server_port}/"
+
+    try:
+        flow.redirect_uri = chosen_redirect_uri
+        auth_url, expected_state = flow.authorization_url(prompt="consent", access_type="offline")
+        print(f"Please visit this URL to authorize this application: {auth_url}", flush=True)
+        try:
+            webbrowser.open(auth_url, new=1, autoraise=True)
+        except Exception:
+            pass
+
+        while "code" not in callback_result and "error" not in callback_result:
+            server.handle_request()
+            if "code" in callback_result and callback_result.get("state") != expected_state:
+                callback_result.clear()
+    finally:
+        server.server_close()
+
+    if "error" in callback_result:
+        raise YouTubePublishError(f"YouTube OAuth failed: {callback_result['error']}")
+
+    flow.fetch_token(code=callback_result["code"])
+    creds = flow.credentials
     cred_dir.mkdir(parents=True, exist_ok=True)
     token_path.write_text(creds.to_json(), encoding="utf-8")
 
