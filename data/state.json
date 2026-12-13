@@ -179,14 +179,20 @@
       "post_format": "reel",
       "instagram_media_id": "18100472279142870",
       "youtube_video_id": "c8YsUHGmN8o"
+    },
+    {
+      "url": "https://news.google.com/rss/articles/CBMiZ0FVX3lxTE1FRGVEMUdVYW1vd0hTRFZUVFhXUmRLZVBNZEMteUY1M25YQVdYbS1RTnhyX05LZDJqWWhOdHd0T1BCdkxzMnJCVElFMTljVVFtdzdPd1FOOC1KTGRSYVNyUEVkNTY2THM?oc=5",
+      "normalized_url": "https://news.google.com/rss/articles/CBMiZ0FVX3lxTE1FRGVEMUdVYW1vd0hTRFZUVFhXUmRLZVBNZEMteUY1M25YQVdYbS1RTnhyX05LZDJqWWhOdHd0T1BCdkxzMnJCVElFMTljVVFtdzdPd1FOOC1KTGRSYVNyUEVkNTY2THM",
+      "title": "Riot was reportedly working on a VALORANT extraction shooter, but it may be stuck in development hell - Destructoid",
+      "source": "Google News Valorant",
+      "posted_at": "2026-12-13T00:47:53.024538+00:00",
+      "post_format": "reel",
+      "instagram_media_id": "17876527365647825",
+      "youtube_video_id": "niZKLJXZ6Po"
     }
   ],
-  "last_post_at": "2026-12-12T08:56:33.370162+00:00",
+  "last_post_at": "2026-12-13T00:47:53.024538+00:00",
   "recent_broll_clips": [
-    "broll_02.mp4",
-    "broll_05.mp4",
-    "broll_08.mp4",
-    "broll_01.mp4",
     "broll_07.mp4",
     "broll_10.mp4",
     "broll_11.mp4",
@@ -195,6 +201,10 @@
     "broll_04.mp4",
     "broll_06.mp4",
     "broll_09.mp4",
-    "broll_03.mp4"
+    "broll_03.mp4",
+    "broll_02.mp4",
+    "broll_05.mp4",
+    "broll_08.mp4",
+    "broll_01.mp4"
   ]
 }
