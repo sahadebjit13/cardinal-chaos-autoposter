@@ -229,14 +229,20 @@
       "post_format": "reel",
       "instagram_media_id": "18124872022994422",
       "youtube_video_id": "JJZxfNxmY8I"
+    },
+    {
+      "url": "https://news.google.com/rss/articles/CBMieEFVX3lxTE9sWEt1UENGcUF2T0YwQmxFWjlCNTZvb3ZGWVJiWGJsc2ZNQTBPeUFKUFZMb2JzVGNNWVNsSndrWEdRSmRjTzJIRWJ6RU9OdUVtNWd6SjJTOGNsY3UyNGswMWhDZ1Y2bTRnUk9RWER2ZzY1OEhTTVZJYg?oc=5",
+      "normalized_url": "https://news.google.com/rss/articles/CBMieEFVX3lxTE9sWEt1UENGcUF2T0YwQmxFWjlCNTZvb3ZGWVJiWGJsc2ZNQTBPeUFKUFZMb2JzVGNNWVNsSndrWEdRSmRjTzJIRWJ6RU9OdUVtNWd6SjJTOGNsY3UyNGswMWhDZ1Y2bTRnUk9RWER2ZzY1OEhTTVZJYg",
+      "title": "Team Liquid Confirms Valorant 2027 Roster - Insider Gaming",
+      "source": "Google News Valorant",
+      "posted_at": "2026-12-16T18:35:09.715399+00:00",
+      "post_format": "reel",
+      "instagram_media_id": "17973903894224909",
+      "youtube_video_id": "91S_alRxGxk"
     }
   ],
-  "last_post_at": "2026-12-16T07:52:27.689683+00:00",
+  "last_post_at": "2026-12-16T18:35:09.715399+00:00",
   "recent_broll_clips": [
-    "broll_13.mp4",
-    "broll_12.mp4",
-    "broll_04.mp4",
-    "broll_06.mp4",
     "broll_09.mp4",
     "broll_03.mp4",
     "broll_02.mp4",
@@ -245,6 +251,10 @@
     "broll_01.mp4",
     "broll_07.mp4",
     "broll_10.mp4",
-    "broll_11.mp4"
+    "broll_11.mp4",
+    "broll_13.mp4",
+    "broll_12.mp4",
+    "broll_04.mp4",
+    "broll_06.mp4"
   ]
 }
