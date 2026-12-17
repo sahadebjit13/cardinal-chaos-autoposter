@@ -208,7 +208,7 @@ class InstagramPublisher:
                         "media_id": media_id,
                         "permalink": permalink,
                         "post_title": caption.splitlines()[0][:120] if caption else permalink,
-                        "post_context": caption[:400],
+                        "post_context": caption[:800],
                         "author": author,
                         "text": text,
                         "other_replies": [

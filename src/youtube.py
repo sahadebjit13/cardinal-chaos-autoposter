@@ -448,7 +448,7 @@ class YouTubePublisher:
                         "comment_id": comment_id,
                         "video_id": vid,
                         "post_title": vtitle,
-                        "post_context": vdesc[:400],
+                        "post_context": vdesc[:800],
                         "author": str(top_snip.get("authorDisplayName") or "viewer"),
                         "text": text,
                         "other_replies": [

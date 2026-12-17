@@ -478,7 +478,7 @@ Return strict JSON matching:
                         "comment_id": str(c["comment_id"]),
                         "platform": c.get("platform", ""),
                         "post_title": c.get("post_title", ""),
-                        "post_context": str(c.get("post_context", ""))[:260],
+                        "post_context": str(c.get("post_context", ""))[:800],
                         "author": c.get("author", "viewer"),
                         "comment_text": c.get("text", ""),
                         "existing_other_replies": c.get("other_replies", [])[:2],
@@ -493,10 +493,10 @@ Write a natural, genuine reply from the creator account to EVERY comment below.
 
 Rules:
 - Keep every reply short (6-20 words), casual, like a real Valorant player/creator replying in comments.
-- Match the vibe: banter back on memes/jokes (e.g. Clove/Chamber nerfs), discuss VCT roster takes (nAts, Team Liquid, Fnatic, minny/marteen), answer honest questions directly, appreciate hype/compliments.
+- Match the vibe: banter back on memes/jokes (e.g. Clove/Chamber nerfs), discuss VCT roster takes (nAts, Team Liquid, Fnatic, minny/marteen), answer honest questions directly using post_context, appreciate hype/compliments.
 - If a comment discusses real-world serious/sensitive topics (legal/safety threats like SicK/Kyedae), stay respectful, calm, and factual—never joke.
-- Avoid generic bot replies ("Thanks for sharing!", "Interesting point!") and never invent fake patch notes. If a user asks about something not mentioned (e.g. Neon nerfs on a Vanguard ban video), acknowledge politely or mention the video was on Vanguard bans unless noted.
-- If a viewer isn't speaking English, match their language naturally.
+- Avoid generic bot replies ("Thanks for sharing!", "Interesting point!"), never claim we have a "full breakdown video", and never invent unmentioned patch notes.
+- Double check spelling and grammar; if a viewer isn't speaking English, match their language naturally.
 
 Comments:
 {items_json}
