@@ -9,6 +9,7 @@ import json
 import logging
 import re
 from typing import Any
+import unicodedata
 from urllib.parse import urljoin
 
 from bs4 import BeautifulSoup
@@ -335,11 +336,19 @@ def _matches_phrase(phrase: str, text_lower: str) -> bool:
     return bool(re.search(rf"(?<![a-z0-9]){re.escape(phrase)}(?![a-z0-9])", text_lower))
 
 
+def _ascii_fold(text: str) -> str:
+    return unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode("ascii")
+
+
 def _search_wikipedia_image(query: str, exclude_urls: set[str] | None = None, timeout: int = 10) -> str | None:
     exclude = exclude_urls or set()
+    # Search exact query first so game/esports context ("Valorant", "VCT") is preserved on Wikipedia
+    candidates = [query]
     cleaned_entity = _strip_gaming_filler(query)
-    candidates = [cleaned_entity] if cleaned_entity and cleaned_entity.lower() != query.lower() else []
-    candidates.append(query)
+    if cleaned_entity and len(cleaned_entity.split()) >= 1 and cleaned_entity.lower() != query.lower() and not any(
+        w in query.lower() for w in ("vct", "americas", "pacific", "emea", "china")
+    ):
+        candidates.append(cleaned_entity)
 
     for search_q in candidates:
         try:
@@ -361,11 +370,11 @@ def _search_wikipedia_image(query: str, exclude_urls: set[str] | None = None, ti
             resp.raise_for_status()
             pages = (resp.json().get("query") or {}).get("pages") or {}
             ordered = sorted(pages.values(), key=lambda p: p.get("index", 99))
-            q_tokens = set(re.findall(r"[a-z0-9]+", search_q.lower()))
+            q_tokens = set(re.findall(r"[a-z0-9]+", _ascii_fold(search_q).lower()))
             for page in ordered:
-                page_title = str(page.get("title", "")).lower()
+                page_title = _ascii_fold(str(page.get("title", ""))).lower()
                 title_tokens = set(re.findall(r"[a-z0-9]+", page_title))
-                if q_tokens and len(q_tokens & title_tokens) / len(q_tokens) < 0.5:
+                if q_tokens and not q_tokens.issubset(title_tokens):
                     continue
                 thumb = (page.get("thumbnail") or {}).get("source")
                 orig = (page.get("original") or {}).get("source")
@@ -383,7 +392,10 @@ def _search_wikimedia_commons_image(
     timeout: int = 10,
 ) -> str | None:
     exclude = exclude_urls or set()
-    search_q = _strip_gaming_filler(query) or query
+    search_q = query.strip()
+    q_tokens = set(re.findall(r"[a-z0-9]+", _ascii_fold(search_q).lower()))
+    if len(search_q) < 4 or not q_tokens:
+        return None
     try:
         resp = requests.get(
             "https://commons.wikimedia.org/w/api.php",
@@ -407,6 +419,10 @@ def _search_wikimedia_commons_image(
             key=lambda p: p.get("index", 99),
         )
         for page in pages:
+            file_title = _ascii_fold(str(page.get("title", ""))).lower()
+            title_tokens = set(re.findall(r"[a-z0-9]+", file_title))
+            if not q_tokens.issubset(title_tokens):
+                continue
             info = (page.get("imageinfo") or [{}])[0]
             mime = str(info.get("mime", "")).lower()
             if mime not in ("image/jpeg", "image/png", "image/webp"):
@@ -434,6 +450,8 @@ def _search_liquipedia_image(
     """Look up real player, streamer, caster, or esports org photos via Liquipedia MediaWiki API."""
     exclude = exclude_urls or set()
     cleaned_entity = _strip_gaming_filler(query)
+    if (not cleaned_entity or len(cleaned_entity) < 2) and "vct" in query.lower():
+        cleaned_entity = "VALORANT Champions Tour"
     if not cleaned_entity or len(cleaned_entity) < 2:
         return None
 
@@ -460,12 +478,12 @@ def _search_liquipedia_image(
             )
             sr.raise_for_status()
             hits = (sr.json().get("query") or {}).get("search") or []
-            entity_tokens = set(re.findall(r"[a-z0-9]+", cleaned_entity.lower()))
+            entity_tokens = set(re.findall(r"[a-z0-9]+", _ascii_fold(cleaned_entity).lower()))
             chosen_title = None
             for hit in hits:
                 title = str(hit.get("title", ""))
-                title_tokens = set(re.findall(r"[a-z0-9]+", title.lower()))
-                if entity_tokens and (entity_tokens & title_tokens):
+                title_tokens = set(re.findall(r"[a-z0-9]+", _ascii_fold(title).lower()))
+                if entity_tokens and entity_tokens.issubset(title_tokens) and len(entity_tokens) >= max(1, len(title_tokens) * 0.5):
                     chosen_title = title
                     break
             if not chosen_title:
@@ -569,7 +587,11 @@ def _search_valorant_image(
     return None
 
 
-def search_feature_image(query: str, exclude_urls: set[str] | None = None) -> str | None:
+def search_feature_image(
+    query: str,
+    exclude_urls: set[str] | None = None,
+    allow_steam: bool = True,
+) -> str | None:
     """Find a topic-specific image: Valorant agent/bundle/weapon -> Liquipedia pro/org -> Wikipedia -> Map/Steam/Commons."""
     cleaned = " ".join(query.strip().split())
     if not cleaned:
@@ -579,7 +601,7 @@ def search_feature_image(query: str, exclude_urls: set[str] | None = None) -> st
         or _search_liquipedia_image(cleaned, exclude_urls=exclude_urls)
         or _search_wikipedia_image(cleaned, exclude_urls=exclude_urls)
         or _search_valorant_image(cleaned, exclude_urls=exclude_urls, include_maps=True)
-        or _search_steam_image(cleaned)
+        or (_search_steam_image(cleaned) if allow_steam else None)
         or _search_wikimedia_commons_image(cleaned, exclude_urls=exclude_urls)
     )
 

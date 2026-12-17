@@ -405,7 +405,7 @@ def test_liquipedia_and_entity_photo_lookup(monkeypatch):
         used: set[str] = set()
         found = _find_entity_image_from_text("TenZ announces major update", used)
         assert found == "https://liquipedia.net/commons/images/tenz.jpg"
-        mock_search.assert_called_with("TenZ", exclude_urls=used)
+        mock_search.assert_called_with("TenZ", exclude_urls=used, allow_steam=False)
 
 
 def test_reel_maker_renders_1080x1920_beat_frame():

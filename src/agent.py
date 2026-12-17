@@ -25,11 +25,15 @@ _ENTITY_STOPWORDS = {
     "who", "how", "when", "drop", "let", "your", "our", "their", "his", "her", "its",
     "valorant", "riot", "games", "vct", "gaming", "esports", "news", "update", "patch",
     "red", "bull", "home", "ground", "players", "fans", "massive", "huge", "new",
+    "americas", "emea", "pacific", "china", "masters", "champions", "tournament", "stage",
+    "people", "emergency", "sub", "kickoff", "lcq", "roster", "upgrade", "impact",
+    "saved", "chaos", "lobby", "run", "free", "clout", "dropping", "world", "champion",
+    "predictions", "qualify", "last", "minute", "matches", "join", "joins", "joined",
 }
 
 
 def _find_entity_image_from_text(text: str, used_urls: set[str]) -> str | None:
-    """Extract Valorant agents or capitalized player/org names from beat text and find their photo."""
+    """Extract Valorant agents or real mixed-case player/org names from narration text."""
     agent_hit = _search_valorant_image(text, exclude_urls=used_urls, include_maps=False)
     if agent_hit and agent_hit not in used_urls:
         used_urls.add(agent_hit)
@@ -39,11 +43,14 @@ def _find_entity_image_from_text(text: str, used_urls: set[str]) -> str | None:
     for tok in re.findall(r"\b[A-Z][A-Za-z0-9']{1,}\b", text):
         if tok.lower() in _ENTITY_STOPWORDS:
             continue
+        # Ignore shouting ALL-CAPS non-acronym words (>5 chars) so UI headers never look like player tags
+        if tok.isupper() and len(tok) > 5:
+            continue
         if tok not in candidates:
             candidates.append(tok)
 
     for entity in candidates[:5]:
-        found = search_feature_image(entity, exclude_urls=used_urls)
+        found = search_feature_image(entity, exclude_urls=used_urls, allow_steam=False)
         if found and found not in used_urls:
             used_urls.add(found)
             return found
@@ -445,7 +452,7 @@ Return strict JSON:
                 used_urls,
             )
             if img_url is None:
-                img_url = _find_entity_image_from_text(f"{title} {narration}", used_urls)
+                img_url = _find_entity_image_from_text(narration, used_urls)
             if img_url is None:
                 img_url = _find_entity_image_from_text(article.title, used_urls)
             if img_url is None and article.image_url and article.image_url not in used_urls:

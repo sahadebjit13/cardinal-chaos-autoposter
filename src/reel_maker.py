@@ -613,10 +613,10 @@ class ReelMaker:
             color = (*self.accent_rgb, 255) if is_filled else (255, 255, 255, 75)
             draw.rounded_rectangle((bx0, bar_y, bx0 + bar_w, bar_y + bar_h), radius=4, fill=color)
 
-        # Floating photo card in the upper-middle zone (only draw card frame if we have a real visual)
+        # Floating photo card cleanly below progress bars (bar_y + bar_h = 200)
         visual = beat_visual or hero_visual
-        card_w, card_h = REEL_W - margin_x * 2, 460
-        card_x, card_y = margin_x, 185
+        card_w, card_h = REEL_W - margin_x * 2, 440
+        card_x, card_y = margin_x, 218
         if visual is not None:
             has_alpha = visual.mode == "RGBA" and visual.getchannel("A").getextrema()[0] < 245
             if has_alpha:
