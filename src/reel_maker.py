@@ -37,6 +37,18 @@ REEL_H = 1920
 HALF_H = 960
 
 
+def choose_next_layout_mode(recent_layouts: list[str], available: list[str] | None = None) -> str:
+    """Alternate layout modes across uploads so consecutive videos look distinct."""
+    modes = available or ["split_screen", "gameplay_overlay"]
+    if not modes:
+        return "split_screen"
+    last = recent_layouts[-1] if recent_layouts else ""
+    for mode in modes:
+        if mode != last:
+            return mode
+    return modes[0]
+
+
 def _download_visual(image_url: str | None, referer_url: str | None = None) -> Image.Image | None:
     if not image_url:
         return None
@@ -551,6 +563,95 @@ class ReelMaker:
 
         return rgba.convert("RGB")
 
+    def _render_overlay_hud(
+        self,
+        package: PostPackage,
+        beat: ReelBeat,
+        beat_idx: int,
+        total_beats: int,
+        beat_visual: Image.Image | None,
+        hero_visual: Image.Image | None,
+        fill_active_bar: bool = True,
+    ) -> Image.Image:
+        """Render a transparent 1080x960 top HUD (floating story photo card + pills + title) over full-bleed gameplay."""
+        rgba = Image.new("RGBA", (REEL_W, HALF_H), (0, 0, 0, 0))
+        grad = Image.new("L", (1, HALF_H), 0)
+        for y in range(HALF_H):
+            t = y / HALF_H
+            alpha = int(215 * (1.0 - t * 0.72))
+            grad.putpixel((0, y), alpha)
+        alpha_band = grad.resize((REEL_W, HALF_H))
+        tint = Image.new("RGBA", (REEL_W, HALF_H), (*self.bg_rgb, 255))
+        tint.putalpha(alpha_band)
+        rgba = Image.alpha_composite(rgba, tint)
+
+        margin_x, bar_y, bar_w, bar_h, gap = self._progress_bar_geometry(total_beats)
+        draw = ImageDraw.Draw(rgba, "RGBA")
+
+        pill_font = _load_font(_BOLD_FONT_CANDIDATES, 25)
+        _draw_pill(
+            draw,
+            (margin_x, 112),
+            beat.highlight_tag.upper(),
+            pill_font,
+            fill=(*self.accent_rgb, 245),
+            text_color=(255, 255, 255),
+        )
+        _draw_pill(
+            draw,
+            (REEL_W - margin_x, 112),
+            self.brand.handle,
+            pill_font,
+            fill=(18, 22, 34, 225),
+            text_color=self.text_rgb,
+            align_right=True,
+        )
+
+        for i in range(total_beats):
+            bx0 = margin_x + i * (bar_w + gap)
+            is_filled = i < beat_idx or (fill_active_bar and i == beat_idx)
+            color = (*self.accent_rgb, 255) if is_filled else (255, 255, 255, 75)
+            draw.rounded_rectangle((bx0, bar_y, bx0 + bar_w, bar_y + bar_h), radius=4, fill=color)
+
+        # Floating photo card in the upper-middle zone
+        card_w, card_h = REEL_W - margin_x * 2, 460
+        card_x, card_y = margin_x, 185
+        visual = beat_visual or hero_visual
+        card_surface = Image.new("RGBA", (card_w, card_h), (18, 22, 34, 240))
+        if visual is not None:
+            has_alpha = visual.mode == "RGBA" and visual.getchannel("A").getextrema()[0] < 245
+            if has_alpha:
+                mean_luma = (
+                    ImageStat.Stat(visual.convert("L"), mask=visual.getchannel("A")).mean[0]
+                    if visual.getchannel("A").getbbox()
+                    else 255.0
+                )
+                bg_rgba = (238, 242, 248, 245) if mean_luma < 75 else (20, 24, 38, 240)
+                card_surface = Image.new("RGBA", (card_w, card_h), bg_rgba)
+                fitted = ImageOps.contain(visual, (card_w - 40, card_h - 32), method=Image.Resampling.LANCZOS)
+                card_surface.alpha_composite(fitted, ((card_w - fitted.width) // 2, (card_h - fitted.height) // 2))
+            else:
+                rgb_vis = visual.convert("RGB")
+                centering = (0.5, 0.22) if rgb_vis.height >= rgb_vis.width * 0.85 else (0.5, 0.5)
+                fitted_rgb = ImageOps.fit(rgb_vis, (card_w, card_h), method=Image.Resampling.LANCZOS, centering=centering)
+                card_surface = fitted_rgb.convert("RGBA")
+
+        mask = Image.new("L", (card_w, card_h), 0)
+        ImageDraw.Draw(mask).rounded_rectangle((0, 0, card_w, card_h), radius=24, fill=255)
+        rgba.paste(card_surface, (card_x, card_y), mask)
+        draw.rounded_rectangle((card_x, card_y, card_x + card_w, card_y + card_h), radius=24, outline=(*self.accent_rgb, 230), width=4)
+
+        title_font = _load_font(_BOLD_FONT_CANDIDATES, 54)
+        title_lines = _wrap_text(draw, beat.on_screen_title.upper(), title_font, REEL_W - margin_x * 2)[:2]
+        curr_y = card_y + card_h + 26
+        for line in title_lines:
+            bbox = draw.textbbox((0, 0), line, font=title_font)
+            draw.text((margin_x + 2, curr_y - bbox[1] + 3), line, font=title_font, fill=(0, 0, 0, 210))
+            draw.text((margin_x, curr_y - bbox[1]), line, font=title_font, fill=self.text_rgb)
+            curr_y += (bbox[3] - bbox[1]) + 10
+
+        return rgba
+
     def _render_beat_frame(
         self,
         package: PostPackage,
@@ -560,8 +661,18 @@ class ReelMaker:
         beat_visual: Image.Image | None,
         hero_visual: Image.Image | None,
         bottom_visual: Image.Image | None = None,
+        layout_mode: str = "split_screen",
     ) -> Image.Image:
-        """Compose a full 1080x1920 preview frame (top story panel + bottom gameplay/visual)."""
+        """Compose a full 1080x1920 preview frame for either split_screen or gameplay_overlay."""
+        if layout_mode == "gameplay_overlay":
+            if bottom_visual is not None:
+                full = ImageOps.fit(bottom_visual.convert("RGB"), (REEL_W, REEL_H), method=Image.Resampling.LANCZOS).convert("RGBA")
+            else:
+                full = _build_fallback_background(self.bg_rgb, self.secondary_rgb).resize((REEL_W, REEL_H), Image.Resampling.LANCZOS).convert("RGBA")
+            hud = self._render_overlay_hud(package, beat, beat_idx, total_beats, beat_visual, hero_visual)
+            full.alpha_composite(hud, (0, 0))
+            return full.convert("RGB")
+
         top_img = self._render_top_panel(package, beat, beat_idx, total_beats, beat_visual, hero_visual)
         if bottom_visual is not None:
             bot_img = ImageOps.fit(bottom_visual.convert("RGB"), (REEL_W, HALF_H), method=Image.Resampling.LANCZOS)
@@ -582,8 +693,9 @@ class ReelMaker:
         package: PostPackage,
         output_dir: Path,
         recent_broll: list[str] | None = None,
+        layout_mode: str = "split_screen",
     ) -> Path:
-        """Synthesize Gemini/edge TTS, compose split-screen B-roll MP4, and burn synced captions."""
+        """Synthesize Gemini/edge TTS, compose split-screen or full-bleed overlay B-roll MP4, and burn synced captions."""
         if not package.reel_beats:
             raise ValueError("Cannot render Reel: PostPackage has no reel_beats.")
 
@@ -614,15 +726,26 @@ class ReelMaker:
                 timeline_cursor += clip_dur
 
                 beat_visual = _download_visual(beat.image_url, referer_url=package.article.url)
-                top_img = self._render_top_panel(
-                    package=package,
-                    beat=beat,
-                    beat_idx=idx,
-                    total_beats=total_beats,
-                    beat_visual=beat_visual,
-                    hero_visual=hero_visual,
-                    fill_active_bar=False,
-                )
+                if layout_mode == "gameplay_overlay":
+                    top_img = self._render_overlay_hud(
+                        package=package,
+                        beat=beat,
+                        beat_idx=idx,
+                        total_beats=total_beats,
+                        beat_visual=beat_visual,
+                        hero_visual=hero_visual,
+                        fill_active_bar=False,
+                    )
+                else:
+                    top_img = self._render_top_panel(
+                        package=package,
+                        beat=beat,
+                        beat_idx=idx,
+                        total_beats=total_beats,
+                        beat_visual=beat_visual,
+                        hero_visual=hero_visual,
+                        fill_active_bar=False,
+                    )
                 top_path = tmp_dir / f"top_{idx:02d}.png"
                 top_img.save(top_path, format="PNG")
 
@@ -630,7 +753,7 @@ class ReelMaker:
                 bx0 = margin_x + idx * (bar_w + gap)
 
                 active_fill_path = tmp_dir / f"fill_{idx:02d}.png"
-                Image.new("RGB", (bar_w, bar_h), self.accent_rgb).save(active_fill_path, format="PNG")
+                Image.new("RGBA", (bar_w, bar_h), (*self.accent_rgb, 255)).save(active_fill_path, format="PNG")
 
                 left_mask_path = tmp_dir / f"lmask_{idx:02d}.png"
                 top_img.crop((0, bar_y, bx0, bar_y + bar_h)).save(left_mask_path, format="PNG")
@@ -638,17 +761,18 @@ class ReelMaker:
                 seg_path = tmp_dir / f"seg_{idx:02d}.mp4"
                 start_x = bx0 - bar_w
                 top_vf = f"fps={fps}"
+                target_h = REEL_H if layout_mode == "gameplay_overlay" else HALF_H
 
                 if broll_clips:
                     broll_path = broll_clips[idx % len(broll_clips)].resolve()
                     bot_input = ["-stream_loop", "-1", "-i", str(broll_path)]
                     bot_vf = (
-                        f"scale={REEL_W}:{HALF_H}:force_original_aspect_ratio=increase,"
-                        f"crop={REEL_W}:{HALF_H},fps={fps},trim=duration={clip_dur:.3f},setpts=PTS-STARTPTS"
+                        f"scale={REEL_W}:{target_h}:force_original_aspect_ratio=increase,"
+                        f"crop={REEL_W}:{target_h},fps={fps},trim=duration={clip_dur:.3f},setpts=PTS-STARTPTS"
                     )
                 else:
                     bot_fallback = _build_fallback_background(self.bg_rgb, self.secondary_rgb).resize(
-                        (REEL_W, HALF_H), Image.Resampling.LANCZOS
+                        (REEL_W, target_h), Image.Resampling.LANCZOS
                     )
                     bot_fb_path = tmp_dir / f"bot_fb_{idx:02d}.png"
                     bot_fallback.save(bot_fb_path, format="PNG")
@@ -667,9 +791,30 @@ class ReelMaker:
                         if fb_jpg.exists():
                             bot_preview = Image.open(fb_jpg)
                     full_prev = self._render_beat_frame(
-                        package, beat, idx, total_beats, beat_visual, hero_visual, bot_preview
+                        package, beat, idx, total_beats, beat_visual, hero_visual, bot_preview, layout_mode=layout_mode
                     )
                     full_prev.save(output_dir / "cover_preview.jpg", format="JPEG", quality=92)
+
+                if layout_mode == "gameplay_overlay":
+                    filter_complex = (
+                        f"[1:v]{bot_vf}[bg];"
+                        f"[0:v]{top_vf}[hud];"
+                        f"[bg][hud]overlay=0:0:shortest=1[with_hud];"
+                        f"[with_hud][3:v]overlay=x='{start_x}+{bar_w}*min(1,t/{clip_dur:.3f})':y={bar_y}:shortest=1[with_prog];"
+                        f"[with_prog][4:v]overlay=x=0:y={bar_y}:shortest=1,format=yuv420p[v];"
+                        f"[2:a]apad=pad_dur=0.06,atrim=0:{clip_dur:.3f}[a]"
+                    )
+                else:
+                    filter_complex = (
+                        f"[0:v]{top_vf}[top_base];"
+                        f"[top_base][3:v]overlay=x='{start_x}+{bar_w}*min(1,t/{clip_dur:.3f})':y={bar_y}:shortest=1[top_prog];"
+                        f"[top_prog][4:v]overlay=x=0:y={bar_y}:shortest=1[top];"
+                        f"[1:v]{bot_vf}[bot];"
+                        f"[top][bot]vstack=inputs=2,"
+                        f"drawbox=x=0:y={HALF_H - 2}:w={REEL_W}:h=4:color=0xFF3B5C@0.95:t=fill,"
+                        f"format=yuv420p[v];"
+                        f"[2:a]apad=pad_dur=0.06,atrim=0:{clip_dur:.3f}[a]"
+                    )
 
                 subprocess.run(
                     [
@@ -697,16 +842,7 @@ class ReelMaker:
                         "-i",
                         str(left_mask_path),
                         "-filter_complex",
-                        (
-                            f"[0:v]{top_vf}[top_base];"
-                            f"[top_base][3:v]overlay=x='{start_x}+{bar_w}*min(1,t/{clip_dur:.3f})':y={bar_y}:shortest=1[top_prog];"
-                            f"[top_prog][4:v]overlay=x=0:y={bar_y}:shortest=1[top];"
-                            f"[1:v]{bot_vf}[bot];"
-                            f"[top][bot]vstack=inputs=2,"
-                            f"drawbox=x=0:y={HALF_H - 2}:w={REEL_W}:h=4:color=0xFF3B5C@0.95:t=fill,"
-                            f"format=yuv420p[v];"
-                            f"[2:a]apad=pad_dur=0.06,atrim=0:{clip_dur:.3f}[a]"
-                        ),
+                        filter_complex,
                         "-map",
                         "[v]",
                         "-map",
@@ -816,5 +952,5 @@ class ReelMaker:
                     capture_output=True,
                 )
 
-        logger.info("Rendered split-screen Reel MP4 to %s", out_mp4)
+        logger.info("Rendered %s Reel MP4 to %s", layout_mode, out_mp4)
         return out_mp4

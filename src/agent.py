@@ -76,6 +76,10 @@ class PostPackage:
     reel_beats: list[ReelBeat] = field(default_factory=list)
     caption: str = ""
     hashtags: list[str] = field(default_factory=list)
+    yt_title: str = ""
+    debate_question: str = ""
+    series_format: str = "news_drama"
+    hook_score: int | None = None
 
     @property
     def full_caption(self) -> str:
@@ -88,6 +92,17 @@ class PostPackage:
         if tags:
             parts.append(tags)
         return "\n\n".join(p for p in parts if p)
+
+
+def choose_next_series_format(recent_formats: list[str], has_qa_question: bool = False) -> str:
+    """Rotate content formats to avoid repetitive templated uploads."""
+    last = recent_formats[-1] if recent_formats else ""
+    recent_tail = recent_formats[-3:]
+    if has_qa_question and "comment_qa" not in recent_tail:
+        return "comment_qa"
+    if last == "news_drama" and "myth_vs_fact" not in recent_formats[-2:]:
+        return "myth_vs_fact"
+    return "news_drama"
 
 
 def _strip_json_fences(raw_text: str) -> str:
@@ -243,8 +258,101 @@ Return strict JSON:
                 return found
         return None
 
-    def generate_reel_package(self, article: NewsArticle) -> PostPackage:
-        """Create a 4-beat viral short-form Reel script + SEO caption for Valorant/FPS news."""
+    def _format_winners_section(self, top_performers: list | None) -> str:
+        if not top_performers:
+            return ""
+        lines = []
+        for rec in top_performers[:3]:
+            title = getattr(rec, "headline", "") or getattr(rec, "title", "")
+            views = int(getattr(rec, "yt_views", 0)) + int(getattr(rec, "ig_views", 0))
+            fmt = getattr(rec, "series_format", "news_drama")
+            if title:
+                lines.append(f"- [{fmt}] {title} ({views} views)")
+        if not lines:
+            return ""
+        return "\nTop-performing hooks on this channel (emulate this pacing & curiosity):\n" + "\n".join(lines) + "\n"
+
+    def _review_and_sharpen_reel_package(
+        self,
+        package: PostPackage,
+        source_context: str,
+        min_hook_score: int = 8,
+    ) -> PostPackage:
+        """Fact-check claims against source context and score Beat 1 hook 1-10 (rewriting if < min_hook_score)."""
+        if not package.reel_beats:
+            return package
+        beats_json = json.dumps(
+            [
+                {
+                    "idx": i,
+                    "highlight_tag": b.highlight_tag,
+                    "on_screen_title": b.on_screen_title,
+                    "narration": b.narration,
+                }
+                for i, b in enumerate(package.reel_beats)
+            ],
+            indent=2,
+        )
+        prompt = f"""You are a Senior YouTube Shorts Retention Editor & Fact-Checker for {self.brand_config.name}.
+
+Verified Source Facts:
+{source_context[:2000]}
+
+Draft Script:
+Headline: {package.headline}
+YouTube Title: {package.yt_title or package.headline}
+Beats:
+{beats_json}
+
+Tasks:
+1. FACT CHECK: Fix any exaggerated or unsupported numbers, patch details, or team names in any beat narration using ONLY the Verified Source Facts above.
+2. HOOK SCORE (1-10): Score Beat 0 ("0-3s") on clear promise, curiosity gap, and speed to value.
+   If score < {min_hook_score}, rewrite Beat 0's "on_screen_title" (3-6 uppercase words) and "narration" (8-14 spoken words, casual Discord tone, benefit/stakes in first 3 seconds) so it hits {min_hook_score}+/10.
+3. YOUTUBE SEARCH TITLE: Ensure "yt_title" is under 52 characters (no #Shorts suffix), front-loaded with exact searchable Valorant/FPS keywords.
+4. DEBATE QUESTION: Write a punchy 1-sentence pinned/opening comment question for YouTube viewers.
+
+Return strict JSON:
+{{
+  "hook_score": 8,
+  "yt_title": "STRING",
+  "debate_question": "STRING",
+  "beats": [
+    {{"idx": 0, "on_screen_title": "STRING", "narration": "STRING"}}
+  ]
+}}"""
+        try:
+            review = self._call_json(prompt)
+            raw_score = review.get("hook_score")
+            if isinstance(raw_score, (int, float)):
+                package.hook_score = max(1, min(10, int(raw_score)))
+            yt_t = " ".join(str(review.get("yt_title") or "").strip().split())
+            if yt_t:
+                package.yt_title = yt_t[:52].rstrip()
+            dq = " ".join(str(review.get("debate_question") or "").strip().split())
+            if dq:
+                package.debate_question = dq[:280]
+            for upd in review.get("beats") or []:
+                idx = upd.get("idx")
+                if isinstance(idx, int) and 0 <= idx < len(package.reel_beats):
+                    new_title = str(upd.get("on_screen_title") or "").strip()
+                    new_narr = str(upd.get("narration") or "").strip()
+                    if new_title:
+                        package.reel_beats[idx].on_screen_title = new_title
+                    if new_narr:
+                        package.reel_beats[idx].narration = new_narr
+        except Exception as exc:
+            logger.debug("Hook scorer / fact-check pass skipped: %s", exc)
+        return package
+
+    def generate_reel_package(
+        self,
+        article: NewsArticle,
+        series_format: str = "news_drama",
+        top_performers: list | None = None,
+        enable_hook_scorer: bool = True,
+        min_hook_score: int = 8,
+    ) -> PostPackage:
+        """Create a 4-5 beat viral short-form Reel script + SEO caption with rotating series angle."""
         details = fetch_article_details(article.url, hero_image_url=article.image_url)
         context = details.text or article.summary or article.title
 
@@ -260,10 +368,17 @@ Return strict JSON:
             else "None available in article."
         )
 
+        winners_block = self._format_winners_section(top_performers)
+        angle_instructions = (
+            "- SERIES FORMAT = MYTH VS FACT / HOT TAKE: Frame Beat 1 as a common misconception or bold ranked claim from this news, break down what's actually true in Beats 2-3, give your own sharp creator opinion in Beat 4, and end with a debate CTA in Beat 5."
+            if series_format == "myth_vs_fact"
+            else "- SERIES FORMAT = NEWS DRAMA + CREATOR TAKE: Beat 1 (Hook, 0-3s) immediate curiosity hook; Beat 2-3 fast concrete facts split across 3-4s cuts; Beat 4 YOUR honest creator opinion/take (adds original value, never robotic summary); Beat 5 quick debate CTA."
+        )
+
         prompt = f"""You are a viral short-form gaming Reels scriptwriter for {self.brand_config.name} ({self.brand_config.handle}).
 Tone: {self.ai_config.tone}.
 Niche: {self.ai_config.niche_focus}
-
+{winners_block}
 Source: {article.source}
 Original Headline: {article.title}
 Article Context:
@@ -272,23 +387,19 @@ Article Context:
 Article Feature Images Available:
 {images_section}
 
-Task: Write a tight, natural 14-18 second Instagram Reel script broken into EXACTLY 4 beats (total spoken narration MUST be 38-52 words) plus an SEO-optimized Reels caption.
+Task: Write a tight, fast-paced 15-20 second Instagram Reel / YouTube Short broken into 5 crisp beats (so visuals switch every ~3-4 seconds; total spoken narration MUST be 42-58 words) plus SEO captions.
 
-CRITICAL VOICE NATURALNESS RULES:
-- Write like a real gamer casually telling a friend on Discord — use contractions ("it's", "they're", "didn't", "you're"), everyday words, and natural sentence flow across beats 1 to 4.
+CRITICAL VOICE & ANTI-TEMPLATE RULES:
+- Write like a real gamer casually telling a friend on Discord — use contractions ("it's", "they're", "didn't", "you're"), everyday words, and natural sentence flow across all beats.
 - NEVER use stiff AI/promo buzzwords ("absolute legends", "losing their minds", "lore drop", "buckle up", "in a stunning turn of events", "changes everything").
-- Keep all 4 "narration" lines connected as one smooth conversational thought with zero awkward gaps.
+- Include original gamer commentary / personal perspective grounded in the facts (never just paraphrase a dry press release).
+- Keep all "narration" lines connected as one smooth conversational thought with zero awkward gaps.
+{angle_instructions}
 
-Beat Structure:
-- Beat 1 (Hook, 2-3s): Immediate conversational hook (e.g., "So Riot just quietly dropped a teaser nobody expected.", "Valorant players are actually mad about this update.").
-- Beat 2 (What Happened, 4-5s): Simple, concrete facts of what happened.
-- Beat 3 (Why It Matters / Reaction, 4-5s): What players or pros are saying right now.
-- Beat 4 (Debate CTA, 2-3s): Quick casual question to spark comments (e.g., "Would you watch that or skip it? Let me know.").
-
-Rules for each beat in "beats":
-- "highlight_tag": 1-2 uppercase words (e.g. "CONTROVERSY", "RIOT DRAMA", "THE FALLOUT", "YOUR TAKE?").
+Rules for each beat in "beats" (5 beats preferred, minimum 4):
+- "highlight_tag": 1-2 uppercase words (e.g. "MYTH VS FACT", "RIOT DRAMA", "MY TAKE", "YOUR CALL?").
 - "on_screen_title": 3-6 punchy words shown big on screen (no quotes).
-- "narration": Crisp natural spoken line (8-20 words). No emojis, no hashtags, no URLs.
+- "narration": Crisp natural spoken line (7-16 words). No emojis, no hashtags, no URLs.
 - "article_image_index": integer index from "Article Feature Images Available" matching this beat, or null.
 - "image_query": Exact subject for the top frame of THIS beat if article_image_index is null. Be specific — NEVER write generic queries like "Valorant VCT", "Valorant", or "Valorant news":
   * If talking about a Valorant agent (e.g. Clove, Jett, Waylay, Tejo, Reyna, Omen), write just the agent name (e.g. "Clove", "Waylay").
@@ -296,18 +407,22 @@ Rules for each beat in "beats":
   * If talking about an esports team/org or company (e.g. NRG, ENVY, Sentinels, Riot Games), write that org's name (e.g. "NRG", "ENVY", "Sentinels").
   * If talking about a specific skin bundle, weapon, or map (e.g. Kuronami, Vandal, Ascent), write that exact name.
 
-Rules for SEO "caption" & "hashtags":
-- "category_tag": 1-2 uppercase words ("VALORANT DRAMA", "CONTROVERSY", "PATCH NOTES", "VCT DRAMA", "GAMING NEWS").
+Rules for SEO titles, "debate_question", "caption" & "hashtags":
+- "category_tag": 1-2 uppercase words ("MYTH VS FACT", "VALORANT DRAMA", "PATCH NOTES", "VCT DRAMA", "HOT TAKE").
 - "headline": 6-10 word hook headline.
+- "yt_title": Under 52 characters (no #Shorts), front-loaded with the exact phrase players search on YouTube (e.g. "Valorant Neon Nerfs Explained").
 - "subheadline": 8-12 word subtitle.
-- "caption": 55-85 words front-loaded with searchable Instagram SEO keywords (game title, agent/map names, topic) + ends with a debate question CTA.
-- "hashtags": Exactly {self.ai_config.include_hashtags_count} targeted SEO hashtags mixing high-volume & niche tags (e.g. "#Valorant", "#ValorantClips", "#ValorantDrama", "#ValorantCommunity", "#RiotGames", "#GamingReels").
+- "debate_question": 1 punchy question to post as the opening/pinned comment on YouTube.
+- "caption": 55-85 words front-loaded with searchable Instagram SEO keywords + ends with a debate question CTA.
+- "hashtags": Exactly {self.ai_config.include_hashtags_count} targeted SEO hashtags mixing high-volume & niche tags.
 
 Return strict JSON:
 {{
   "category_tag": "STRING",
   "headline": "STRING",
+  "yt_title": "STRING",
   "subheadline": "STRING",
+  "debate_question": "STRING",
   "beats": [
     {{"highlight_tag": "STRING", "on_screen_title": "STRING", "narration": "STRING", "article_image_index": null, "image_query": "STRING"}}
   ],
@@ -318,7 +433,7 @@ Return strict JSON:
         data = self._call_json(prompt)
         used_urls: set[str] = set()
         beats: list[ReelBeat] = []
-        for idx, raw_beat in enumerate((data.get("beats") or [])[:4]):
+        for idx, raw_beat in enumerate((data.get("beats") or [])[:5]):
             title = str(raw_beat.get("on_screen_title", "")).strip()
             narration = str(raw_beat.get("narration", "")).strip()
             if not (title and narration):
@@ -344,7 +459,7 @@ Return strict JSON:
                 )
             )
 
-        return PostPackage(
+        pkg = PostPackage(
             article=article,
             post_format="reel",
             category_tag=str(data.get("category_tag", "VALORANT NEWS")).upper()[:22],
@@ -353,17 +468,121 @@ Return strict JSON:
             reel_beats=beats,
             caption=str(data.get("caption", article.summary)).strip(),
             hashtags=[str(t).strip() for t in (data.get("hashtags") or [])],
+            yt_title=str(data.get("yt_title", "")).strip()[:52],
+            debate_question=str(data.get("debate_question", "")).strip(),
+            series_format=series_format,
+        )
+        if enable_hook_scorer:
+            pkg = self._review_and_sharpen_reel_package(pkg, context, min_hook_score=min_hook_score)
+        return pkg
+
+    def generate_comment_qa_package(
+        self,
+        comment_item: dict,
+        top_performers: list | None = None,
+    ) -> PostPackage:
+        """Turn an interesting viewer comment into a 4-5 beat Comment Q&A Short/Reel."""
+        from datetime import datetime, timezone
+
+        author = str(comment_item.get("author") or "viewer").lstrip("@")
+        comment_text = str(comment_item.get("text") or "").strip()
+        post_title = str(comment_item.get("post_title") or "Valorant Update").strip()
+        post_context = str(comment_item.get("post_context") or "").strip()
+        winners_block = self._format_winners_section(top_performers)
+
+        prompt = f"""You are a viral gaming Reels creator for {self.brand_config.name} ({self.brand_config.handle}).
+A viewer (@{author}) left this comment on our post "{post_title}":
+"{comment_text}"
+
+Original Post Context:
+{post_context[:1200]}
+{winners_block}
+Task: Create a 4-5 beat Comment Q&A Short (42-55 spoken words total) replying directly to this viewer's point with clear facts + our creator opinion.
+
+Rules:
+- Beat 0 (0-3s Hook): Call out the question/take immediately ("Someone asked in the comments...", "One of you guys asked why...").
+- Beats 1-3: Give the real answer/breakdown + our honest creator take.
+- Final beat: Ask viewers if they agree.
+- "image_query": Exact Valorant agent, pro player, org, or weapon name discussed in each beat (never generic "Valorant").
+- "yt_title": Under 52 characters, search-friendly phrase without #Shorts.
+
+Return strict JSON:
+{{
+  "headline": "STRING",
+  "yt_title": "STRING",
+  "subheadline": "STRING",
+  "debate_question": "STRING",
+  "beats": [
+    {{"highlight_tag": "STRING", "on_screen_title": "STRING", "narration": "STRING", "image_query": "STRING"}}
+  ],
+  "caption": "STRING",
+  "hashtags": ["STRING"]
+}}"""
+        data = self._call_json(prompt)
+        used_urls: set[str] = set()
+        beats: list[ReelBeat] = []
+        for raw_beat in (data.get("beats") or [])[:5]:
+            title = str(raw_beat.get("on_screen_title") or "").strip()
+            narration = str(raw_beat.get("narration") or "").strip()
+            if not (title and narration):
+                continue
+            q = str(raw_beat.get("image_query") or "").strip()
+            img_url = search_feature_image(q, exclude_urls=used_urls) if q else None
+            if img_url:
+                used_urls.add(img_url)
+            else:
+                img_url = _find_entity_image_from_text(f"{title} {narration} {post_title}", used_urls)
+            beats.append(
+                ReelBeat(
+                    on_screen_title=title,
+                    narration=narration,
+                    highlight_tag=str(raw_beat.get("highlight_tag", "COMMENT Q&A")).upper()[:20],
+                    image_url=img_url,
+                )
+            )
+
+        pseudo_url = str(comment_item.get("permalink") or f"https://www.youtube.com/watch?v={comment_item.get('video_id', 'qa')}#comment-{comment_item.get('comment_id', '0')}")
+        article = NewsArticle(
+            title=f"Comment Q&A: {comment_text[:80]}",
+            url=pseudo_url,
+            source=f"Viewer Q&A (@{author})",
+            published_at=datetime.now(timezone.utc),
+            summary=comment_text,
+            image_url=beats[0].image_url if beats else None,
+        )
+        return PostPackage(
+            article=article,
+            post_format="reel",
+            category_tag="COMMENT Q&A",
+            headline=str(data.get("headline", article.title)).strip(),
+            subheadline=str(data.get("subheadline", f"Replying to @{author}")).strip(),
+            reel_beats=beats,
+            caption=str(data.get("caption", f"Replying to @{author}: {comment_text}")).strip(),
+            hashtags=[str(t).strip() for t in (data.get("hashtags") or ["#Valorant", "#Shorts", "#ValorantUpdates"])],
+            yt_title=str(data.get("yt_title", "")).strip()[:52],
+            debate_question=str(data.get("debate_question", "")).strip(),
+            series_format="comment_qa",
         )
 
     def generate_post_package(
         self,
         article: NewsArticle,
         forced_format: Literal["single", "carousel", "reel"] | None = None,
+        series_format: str = "news_drama",
+        top_performers: list | None = None,
+        enable_hook_scorer: bool = True,
+        min_hook_score: int = 8,
     ) -> PostPackage:
         """Create the visual headline, optional carousel slides or Reel beats, and caption."""
         preferred = forced_format or self.posting_config.preferred_format
         if preferred == "reel":
-            return self.generate_reel_package(article)
+            return self.generate_reel_package(
+                article,
+                series_format=series_format,
+                top_performers=top_performers,
+                enable_hook_scorer=enable_hook_scorer,
+                min_hook_score=min_hook_score,
+            )
 
         details = fetch_article_details(article.url, hero_image_url=article.image_url)
         context = details.text or article.summary or article.title

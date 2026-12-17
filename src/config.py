@@ -43,6 +43,7 @@ class ReelConfig:
     share_to_feed: bool = True
     trial_strategy: str = ""
     background_music_volume: float = 0.12
+    layout_modes: list[str] = field(default_factory=lambda: ["split_screen", "gameplay_overlay"])
 
 
 @dataclass(frozen=True)
@@ -73,6 +74,17 @@ class YouTubeConfig:
     made_for_kids: bool = False
     default_language: str = "en"
     credentials_dir: str = "credentials"
+    post_opening_comment: bool = True
+
+
+@dataclass(frozen=True)
+class GrowthConfig:
+    enable_hook_scorer: bool = True
+    min_hook_score: int = 8
+    rotate_series_formats: bool = True
+    auto_reply_comments: bool = True
+    sync_analytics: bool = True
+    weekly_recap_enabled: bool = True
 
 
 @dataclass(frozen=True)
@@ -90,6 +102,7 @@ class Settings:
     ai: AIConfig = field(default_factory=AIConfig)
     instagram: InstagramConfig = field(default_factory=InstagramConfig)
     youtube: YouTubeConfig = field(default_factory=YouTubeConfig)
+    growth: GrowthConfig = field(default_factory=GrowthConfig)
     feeds: list[FeedConfig] = field(default_factory=list)
 
 
@@ -120,5 +133,6 @@ def load_settings(config_path: Path) -> Settings:
         ai=_build_section(AIConfig, raw.get("ai")),
         instagram=_build_section(InstagramConfig, raw.get("instagram")),
         youtube=_build_section(YouTubeConfig, raw.get("youtube")),
+        growth=_build_section(GrowthConfig, raw.get("growth")),
         feeds=feeds,
     )

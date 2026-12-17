@@ -228,3 +228,38 @@ class InstagramPublisher:
         if not reply_id:
             raise InstagramPublishError(f"Instagram comment reply missing id: {created}")
         return str(reply_id)
+
+    def fetch_media_metrics(self, limit: int = 25) -> dict[str, dict[str, int]]:
+        """Fetch views, likes, comments, shares, and saves across recent Instagram media."""
+        resp = self._get(
+            f"{self.ig_user_id}/media",
+            {"fields": "id,like_count,comments_count,media_type", "limit": min(50, max(1, limit))},
+        )
+        metrics: dict[str, dict[str, int]] = {}
+        for item in resp.get("data", []):
+            mid = str(item.get("id") or "")
+            if not mid:
+                continue
+            entry = {
+                "views": 0,
+                "likes": int(item.get("like_count") or 0),
+                "comments": int(item.get("comments_count") or 0),
+                "shares": 0,
+                "saves": 0,
+            }
+            try:
+                ins = self._get(f"{mid}/insights", {"metric": "views,shares,saved"})
+                for m in ins.get("data", []):
+                    name = str(m.get("name") or "")
+                    vals = m.get("values") or []
+                    val = int((vals[0] or {}).get("value") or 0) if vals else 0
+                    if name == "views":
+                        entry["views"] = val
+                    elif name == "shares":
+                        entry["shares"] = val
+                    elif name == "saved":
+                        entry["saves"] = val
+            except Exception as exc:
+                logger.debug("Instagram insights unavailable for %s: %s", mid, exc)
+            metrics[mid] = entry
+        return metrics

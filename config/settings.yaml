@@ -52,6 +52,15 @@ youtube:
   made_for_kids: false
   default_language: "en"
   credentials_dir: "credentials"
+  post_opening_comment: true
+
+growth:
+  enable_hook_scorer: true
+  min_hook_score: 8
+  rotate_series_formats: true
+  auto_reply_comments: true
+  sync_analytics: true
+  weekly_recap_enabled: true
 
 feeds:
   - name: "Dexerto Valorant"

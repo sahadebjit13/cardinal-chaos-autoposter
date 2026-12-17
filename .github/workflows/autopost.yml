@@ -4,6 +4,8 @@ on:
   schedule:
     # Runs every 30 minutes (UTC)
     - cron: "*/30 * * * *"
+    # Weekly 16:9 Valorant Recap every Sunday at 13:00 UTC (18:30 IST)
+    - cron: "0 13 * * 0"
   workflow_dispatch:
     inputs:
       dry_run:
@@ -26,6 +28,7 @@ on:
           - reel
           - carousel
           - single
+          - weekly_recap
 
 permissions:
   contents: write
@@ -75,7 +78,9 @@ jobs:
           if [ "${{ inputs.force }}" = "true" ]; then
             ARGS="$ARGS --force"
           fi
-          if [ -n "${{ inputs.format }}" ] && [ "${{ inputs.format }}" != "auto" ]; then
+          if [ "${{ github.event.schedule }}" = "0 13 * * 0" ]; then
+            ARGS="$ARGS --format weekly_recap"
+          elif [ -n "${{ inputs.format }}" ] && [ "${{ inputs.format }}" != "auto" ]; then
             ARGS="$ARGS --format ${{ inputs.format }}"
           fi
           python -m src.main $ARGS

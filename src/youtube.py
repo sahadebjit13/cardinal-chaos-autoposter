@@ -43,19 +43,30 @@ class UploadResult:
     privacy_status: str
 
 
-def build_youtube_metadata(package: PostPackage) -> dict:
-    """Build YouTube Shorts SEO title (<=100 chars), description, and tag list."""
-    raw_title = package.headline.strip()
-    suffix = " #Shorts"
-    if "#shorts" not in raw_title.lower():
-        max_head = 100 - len(suffix)
-        if len(raw_title) > max_head:
-            raw_title = raw_title[: max_head - 1].rstrip() + "…"
-        title = f"{raw_title}{suffix}"
-    else:
-        title = raw_title[:100]
+def _trim_at_word(text: str, max_len: int) -> str:
+    clean = " ".join(text.strip().split())
+    if len(clean) <= max_len:
+        return clean
+    clipped = clean[: max_len - 1].rsplit(" ", 1)[0].rstrip(" ,;:-")
+    if len(clipped) < max(12, max_len // 2):
+        clipped = clean[: max_len - 1].rstrip()
+    return clipped + "…"
 
-    clean_tags: list[str] = ["valorant", "shorts", "valorantupdates"]
+
+def build_youtube_metadata(package: PostPackage, is_short: bool = True, related_longform_url: str | None = None) -> dict:
+    """Build mobile-safe YouTube SEO title (<=60 chars for Shorts), description, and tag list."""
+    raw_title = (getattr(package, "yt_title", "") or package.headline).strip()
+    if is_short:
+        suffix = " #Shorts"
+        if "#shorts" not in raw_title.lower():
+            base = _trim_at_word(raw_title, 60 - len(suffix))
+            title = f"{base}{suffix}"
+        else:
+            title = _trim_at_word(raw_title, 60)
+    else:
+        title = _trim_at_word(raw_title, 65)
+
+    clean_tags: list[str] = ["valorant", "shorts", "valorantupdates"] if is_short else ["valorant", "valorantupdates", "esports"]
     seen = {t.lower() for t in clean_tags}
     total_chars = sum(len(t) for t in clean_tags)
     for raw in package.hashtags:
@@ -69,9 +80,10 @@ def build_youtube_metadata(package: PostPackage) -> dict:
         total_chars += len(cleaned)
 
     base_caption = (package.caption or "").strip()
+    longform_line = f"Watch the full weekly Valorant breakdown: {related_longform_url}" if (is_short and related_longform_url) else ""
     source_line = f"Source: {package.article.source}".strip() if package.article.source else ""
-    yt_hashtags = "#valorant #shorts #valorantupdates"
-    description = "\n\n".join(p for p in (base_caption, source_line, yt_hashtags) if p)[:5000]
+    yt_hashtags = "#valorant #shorts #valorantupdates" if is_short else "#valorant #valorantupdates #vct"
+    description = "\n\n".join(p for p in (base_caption, longform_line, source_line, yt_hashtags) if p)[:5000]
     return {
         "title": title[:100],
         "description": description,
@@ -323,14 +335,21 @@ class YouTubePublisher:
             "or run `python -m src.youtube --auth` to create credentials/youtube_token.json."
         )
 
-    def publish(self, video_path: Path, package: PostPackage) -> UploadResult:
-        """Upload vertical MP4 to YouTube via resumable Data API v3 upload."""
+    def publish(
+        self,
+        video_path: Path,
+        package: PostPackage,
+        is_short: bool = True,
+        thumbnail_path: Path | None = None,
+        related_longform_url: str | None = None,
+    ) -> UploadResult:
+        """Upload vertical Short or horizontal video to YouTube via resumable Data API v3 upload."""
         if not video_path.exists():
             raise YouTubePublishError(f"Video file not found: {video_path}")
 
         creds = self._get_credentials()
         youtube = build("youtube", "v3", credentials=creds)
-        meta = build_youtube_metadata(package)
+        meta = build_youtube_metadata(package, is_short=is_short, related_longform_url=related_longform_url)
 
         privacy = (self.config.privacy_status or "private").strip().lower()
         if privacy not in ("private", "unlisted", "public"):
@@ -368,13 +387,75 @@ class YouTubePublisher:
         if not video_id:
             raise YouTubePublishError(f"YouTube upload response missing video id: {response}")
 
+        if thumbnail_path and thumbnail_path.exists():
+            try:
+                thumb_media = MediaFileUpload(str(thumbnail_path), mimetype="image/jpeg")
+                youtube.thumbnails().set(videoId=video_id, media_body=thumb_media).execute()
+            except Exception as exc:
+                logger.warning("Could not upload YouTube custom thumbnail for %s: %s", video_id, exc)
+
+        if self.config.post_opening_comment:
+            debate_q = (getattr(package, "debate_question", "") or "").strip()
+            if not debate_q and package.reel_beats:
+                last_line = package.reel_beats[-1].narration.strip()
+                if "?" in last_line:
+                    debate_q = last_line
+            if debate_q:
+                try:
+                    self.post_opening_comment(video_id, debate_q, youtube=youtube)
+                except Exception as exc:
+                    logger.warning("Opening debate comment warning for %s: %s", video_id, exc)
+
         actual_privacy = str((response.get("status") or {}).get("privacyStatus") or privacy)
+        url = f"https://www.youtube.com/shorts/{video_id}" if is_short else f"https://www.youtube.com/watch?v={video_id}"
         return UploadResult(
             video_id=video_id,
-            url=f"https://www.youtube.com/shorts/{video_id}",
+            url=url,
             studio_url=f"https://studio.youtube.com/video/{video_id}/edit",
             privacy_status=actual_privacy,
         )
+
+    def post_opening_comment(self, video_id: str, comment_text: str, youtube=None) -> str | None:
+        """Post an engaging opening debate question comment on a newly uploaded video."""
+        clean = " ".join(comment_text.strip().split())
+        if not (video_id and clean):
+            return None
+        yt = youtube or build("youtube", "v3", credentials=self._get_credentials())
+        ch_resp = yt.channels().list(part="id", mine=True).execute()
+        items = ch_resp.get("items") or []
+        if not items:
+            return None
+        channel_id = str(items[0]["id"])
+        resp = yt.commentThreads().insert(
+            part="snippet",
+            body={
+                "snippet": {
+                    "channelId": channel_id,
+                    "videoId": video_id,
+                    "topLevelComment": {"snippet": {"textOriginal": clean[:2000]}},
+                }
+            },
+        ).execute()
+        return str(resp.get("id") or "")
+
+    def fetch_video_metrics(self, video_ids: list[str]) -> dict[str, dict[str, int]]:
+        """Fetch views, likes, and comments counts for a batch of YouTube video IDs."""
+        clean_ids = [vid.strip() for vid in video_ids if vid and vid.strip()]
+        if not clean_ids:
+            return {}
+        yt = build("youtube", "v3", credentials=self._get_credentials())
+        metrics: dict[str, dict[str, int]] = {}
+        for i in range(0, len(clean_ids), 50):
+            chunk = clean_ids[i : i + 50]
+            resp = yt.videos().list(part="statistics", id=",".join(chunk)).execute()
+            for item in resp.get("items", []):
+                stats = item.get("statistics") or {}
+                metrics[str(item["id"])] = {
+                    "views": int(stats.get("viewCount") or 0),
+                    "likes": int(stats.get("likeCount") or 0),
+                    "comments": int(stats.get("commentCount") or 0),
+                }
+        return metrics
 
     def list_unanswered_comments(self, max_videos: int = 25) -> list[dict]:
         """Return top-level YouTube comments across channel uploads that the channel hasn't replied to yet."""

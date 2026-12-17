@@ -10,10 +10,19 @@ from PIL import Image
 
 from google.genai import errors as genai_errors
 
-from src.agent import CarouselSlide, GamingNewsAgent, PostPackage, ReelBeat, _find_entity_image_from_text
+from src.agent import (
+    CarouselSlide,
+    GamingNewsAgent,
+    PostPackage,
+    ReelBeat,
+    _find_entity_image_from_text,
+    choose_next_series_format,
+)
+from src.analytics import sync_analytics
 from src.broll_extractor import detect_vertical_gameplay_bounds, frame_has_caption_bar
 from src.config import AIConfig, BrandConfig, FeedConfig, InstagramConfig, PostingConfig, ReelConfig, YouTubeConfig, load_settings
 from src.instagram import InstagramPublisher
+from src.longform_recap import THUMB_H, THUMB_W, render_weekly_thumbnail
 from src.news_fetcher import (
     NewsArticle,
     _search_liquipedia_image,
@@ -23,7 +32,15 @@ from src.news_fetcher import (
     fetch_recent_news,
     resolve_article_url,
 )
-from src.reel_maker import REEL_H, REEL_W, ReelMaker, build_synced_ass_subtitles, pick_beat_split_points, select_broll_clips
+from src.reel_maker import (
+    REEL_H,
+    REEL_W,
+    ReelMaker,
+    build_synced_ass_subtitles,
+    choose_next_layout_mode,
+    pick_beat_split_points,
+    select_broll_clips,
+)
 from src.renderer import CANVAS_H, CANVAS_W, PostRenderer
 from src.state_manager import StateManager, normalize_url, title_similarity
 from src.youtube import YouTubePublisher, build_youtube_metadata
@@ -520,9 +537,10 @@ def test_youtube_metadata_and_data_api_v3_upload(tmp_path: Path):
         caption="Riot changed Clove smoke cooldowns.",
         hashtags=["#Valorant", "#RiotGames", "#Clove"],
     )
-    meta = build_youtube_metadata(pkg)
+    meta = build_youtube_metadata(pkg, related_longform_url="https://www.youtube.com/watch?v=weekly1")
     assert meta["title"].endswith("#Shorts")
-    assert len(meta["title"]) <= 100
+    assert len(meta["title"]) <= 60
+    assert "Watch the full weekly Valorant breakdown: https://www.youtube.com/watch?v=weekly1" in meta["description"]
     assert "#valorant #shorts #valorantupdates" in meta["description"]
     assert "valorant" in meta["tags"]
     assert "valorantupdates" in meta["tags"]
@@ -695,3 +713,83 @@ def test_youtube_and_instagram_comment_replies():
         assert pending_ig[0]["comment_id"] == "ig_c1"
         assert ig_pub.reply_to_comment("ig_c1", "True, ranked would feel way cleaner.") == "ig_rep_1"
         assert mock_post.call_args.args == ("ig_c1/replies", {"message": "True, ranked would feel way cleaner."})
+
+
+def test_growth_upgrades_series_layouts_hook_scorer_analytics_and_thumbnail(tmp_path: Path):
+    # 1. Series & layout rotation
+    assert choose_next_series_format(["news_drama"], has_qa_question=False) == "myth_vs_fact"
+    assert choose_next_series_format(["news_drama", "myth_vs_fact"], has_qa_question=True) == "comment_qa"
+    assert choose_next_layout_mode(["split_screen"]) == "gameplay_overlay"
+    assert choose_next_layout_mode(["gameplay_overlay"]) == "split_screen"
+
+    # 2. Gameplay overlay frame rendering & weekly 1280x720 thumbnail
+    article = NewsArticle(
+        title="Valorant Patch Notes Break Ranked",
+        url="https://example.com/val",
+        source="Dexerto",
+        published_at=datetime.now(timezone.utc),
+        summary="Summary.",
+    )
+    beat = ReelBeat(on_screen_title="CLOVE NERFED AGAIN?", narration="Clove got nerfed hard.", highlight_tag="MYTH VS FACT")
+    pkg = PostPackage(
+        article=article,
+        post_format="reel",
+        category_tag="MYTH VS FACT",
+        headline="Clove Nerf Breakdown",
+        subheadline="Real numbers inside.",
+        reel_beats=[beat],
+    )
+    maker = ReelMaker(BrandConfig(), ReelConfig())
+    overlay_frame = maker._render_beat_frame(pkg, beat, 0, 5, Image.new("RGB", (600, 400), (40, 90, 200)), None, layout_mode="gameplay_overlay")
+    assert overlay_frame.size == (REEL_W, REEL_H)
+    assert overlay_frame.mode == "RGB"
+
+    thumb_out = tmp_path / "thumb.jpg"
+    render_weekly_thumbnail(BrandConfig(), "VALORANT IS IN TROUBLE", None, thumb_out)
+    with Image.open(thumb_out) as im:
+        assert im.size == (THUMB_W, THUMB_H)
+        assert im.format == "JPEG"
+
+    # 3. Hook scorer & fact-checker rewrite
+    agent = object.__new__(GamingNewsAgent)
+    agent.brand_config = BrandConfig()
+    agent._call_json = MagicMock(
+        return_value={
+            "hook_score": 9,
+            "yt_title": "Valorant Clove Nerf Explained",
+            "debate_question": "Did Clove actually deserve another smoke nerf?",
+            "beats": [{"idx": 0, "on_screen_title": "RIOT NERFED CLOVE AGAIN", "narration": "So Riot just hit Clove with another huge smoke nerf."}],
+        }
+    )
+    reviewed = agent._review_and_sharpen_reel_package(pkg, "Riot nerfed Clove smoke duration.", min_hook_score=8)
+    assert reviewed.hook_score == 9
+    assert reviewed.yt_title == "Valorant Clove Nerf Explained"
+    assert "Clove" in reviewed.debate_question
+    assert reviewed.reel_beats[0].on_screen_title == "RIOT NERFED CLOVE AGAIN"
+
+    # 4. Analytics sync updates state & ranks top_performing_posts
+    state_file = tmp_path / "state.json"
+    state = StateManager.load(state_file)
+    state.record_post("https://ex.com/1", "Post 1", "Src", "reel", instagram_media_id="ig_1", youtube_video_id="yt_1", headline="Hook One")
+    state.record_post("https://ex.com/2", "Post 2", "Src", "reel", instagram_media_id="ig_2", youtube_video_id="yt_2", headline="Hook Two")
+    state.save()
+
+    fake_yt = MagicMock()
+    fake_yt.is_configured.return_value = True
+    fake_yt.fetch_video_metrics.return_value = {
+        "yt_1": {"views": 1200, "likes": 45, "comments": 4},
+        "yt_2": {"views": 8500, "likes": 320, "comments": 28},
+    }
+    fake_ig = MagicMock()
+    fake_ig.fetch_media_metrics.return_value = {
+        "ig_1": {"views": 900, "likes": 30, "comments": 1, "shares": 2, "saves": 3},
+        "ig_2": {"views": 4100, "likes": 210, "comments": 14, "shares": 19, "saves": 25},
+    }
+    with patch("src.analytics.YouTubePublisher", return_value=fake_yt), patch("src.analytics.InstagramPublisher", return_value=fake_ig):
+        summary = sync_analytics(config_path=Path("config/settings.yaml"), state_path=state_file)
+
+    assert summary["updated_records"] == 2
+    assert summary["top_performers"][0]["title"] == "Hook Two"
+    reloaded = StateManager.load(state_file)
+    assert reloaded.posted_articles[1].yt_views == 8500
+    assert reloaded.posted_articles[1].ig_shares == 19
