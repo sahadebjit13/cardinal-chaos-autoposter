@@ -69,7 +69,7 @@ def _download_visual(image_url: str | None, referer_url: str | None = None) -> I
         resp = requests.get(image_url, headers=headers, timeout=15)
         resp.raise_for_status()
         img = Image.open(BytesIO(resp.content))
-        if img.width < 200 or img.height < 200:
+        if img.width < 180 or img.height < 64:
             return None
         return img.convert("RGBA") if "A" in img.getbands() else img.convert("RGB")
     except Exception as exc:
@@ -613,11 +613,10 @@ class ReelMaker:
             color = (*self.accent_rgb, 255) if is_filled else (255, 255, 255, 75)
             draw.rounded_rectangle((bx0, bar_y, bx0 + bar_w, bar_y + bar_h), radius=4, fill=color)
 
-        # Floating photo card in the upper-middle zone
+        # Floating photo card in the upper-middle zone (only draw card frame if we have a real visual)
+        visual = beat_visual or hero_visual
         card_w, card_h = REEL_W - margin_x * 2, 460
         card_x, card_y = margin_x, 185
-        visual = beat_visual or hero_visual
-        card_surface = Image.new("RGBA", (card_w, card_h), (18, 22, 34, 240))
         if visual is not None:
             has_alpha = visual.mode == "RGBA" and visual.getchannel("A").getextrema()[0] < 245
             if has_alpha:
@@ -628,7 +627,7 @@ class ReelMaker:
                 )
                 bg_rgba = (238, 242, 248, 245) if mean_luma < 75 else (20, 24, 38, 240)
                 card_surface = Image.new("RGBA", (card_w, card_h), bg_rgba)
-                fitted = ImageOps.contain(visual, (card_w - 40, card_h - 32), method=Image.Resampling.LANCZOS)
+                fitted = ImageOps.contain(visual, (card_w - 56, card_h - 44), method=Image.Resampling.LANCZOS)
                 card_surface.alpha_composite(fitted, ((card_w - fitted.width) // 2, (card_h - fitted.height) // 2))
             else:
                 rgb_vis = visual.convert("RGB")
@@ -636,14 +635,16 @@ class ReelMaker:
                 fitted_rgb = ImageOps.fit(rgb_vis, (card_w, card_h), method=Image.Resampling.LANCZOS, centering=centering)
                 card_surface = fitted_rgb.convert("RGBA")
 
-        mask = Image.new("L", (card_w, card_h), 0)
-        ImageDraw.Draw(mask).rounded_rectangle((0, 0, card_w, card_h), radius=24, fill=255)
-        rgba.paste(card_surface, (card_x, card_y), mask)
-        draw.rounded_rectangle((card_x, card_y, card_x + card_w, card_y + card_h), radius=24, outline=(*self.accent_rgb, 230), width=4)
+            mask = Image.new("L", (card_w, card_h), 0)
+            ImageDraw.Draw(mask).rounded_rectangle((0, 0, card_w, card_h), radius=24, fill=255)
+            rgba.paste(card_surface, (card_x, card_y), mask)
+            draw.rounded_rectangle((card_x, card_y, card_x + card_w, card_y + card_h), radius=24, outline=(*self.accent_rgb, 230), width=4)
+            curr_y = card_y + card_h + 26
+        else:
+            curr_y = 260
 
         title_font = _load_font(_BOLD_FONT_CANDIDATES, 54)
         title_lines = _wrap_text(draw, beat.on_screen_title.upper(), title_font, REEL_W - margin_x * 2)[:2]
-        curr_y = card_y + card_h + 26
         for line in title_lines:
             bbox = draw.textbbox((0, 0), line, font=title_font)
             draw.text((margin_x + 2, curr_y - bbox[1] + 3), line, font=title_font, fill=(0, 0, 0, 210))
@@ -702,6 +703,12 @@ class ReelMaker:
         output_dir.mkdir(parents=True, exist_ok=True)
         out_mp4 = output_dir / "reel.mp4"
         hero_visual = _download_visual(package.article.image_url, referer_url=package.article.url)
+        downloaded_beats = [
+            _download_visual(beat.image_url, referer_url=package.article.url)
+            for beat in package.reel_beats
+        ]
+        fallback_pool = [v for v in ([hero_visual] + downloaded_beats) if v is not None]
+
         broll_clips = select_broll_clips(
             Path("assets/broll"),
             count=len(package.reel_beats),
@@ -716,6 +723,7 @@ class ReelMaker:
             fps = self.reel_config.fps
             total_beats = len(package.reel_beats)
             timeline_cursor = 0.0
+            last_good_visual: Image.Image | None = hero_visual
 
             beat_audio_list = _synthesize_all_beats_tts(package.reel_beats, tmp_dir, self.reel_config)
 
@@ -725,7 +733,15 @@ class ReelMaker:
                 beats_with_timings.append((beat, timeline_cursor, timeline_cursor + speech_dur))
                 timeline_cursor += clip_dur
 
-                beat_visual = _download_visual(beat.image_url, referer_url=package.article.url)
+                beat_visual = downloaded_beats[idx]
+                if beat_visual is not None:
+                    last_good_visual = beat_visual
+                elif hero_visual is not None:
+                    beat_visual = hero_visual
+                elif last_good_visual is not None:
+                    beat_visual = last_good_visual
+                elif fallback_pool:
+                    beat_visual = fallback_pool[idx % len(fallback_pool)]
                 if layout_mode == "gameplay_overlay":
                     top_img = self._render_overlay_hud(
                         package=package,

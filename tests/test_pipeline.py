@@ -793,3 +793,56 @@ def test_growth_upgrades_series_layouts_hook_scorer_analytics_and_thumbnail(tmp_
     reloaded = StateManager.load(state_file)
     assert reloaded.posted_articles[1].yt_views == 8500
     assert reloaded.posted_articles[1].ig_shares == 19
+
+    # 5. Wide team logos (e.g. 600x91) must not be dropped by _download_visual
+    from io import BytesIO
+    from src.reel_maker import _download_visual
+
+    buf = BytesIO()
+    Image.new("RGBA", (600, 91), (220, 20, 40, 255)).save(buf, format="PNG")
+    with patch("src.reel_maker.requests.get") as mock_get:
+        mock_get.return_value = MagicMock(content=buf.getvalue(), raise_for_status=MagicMock())
+        wide_img = _download_visual("https://liquipedia.net/commons/images/wide_logo.png")
+    assert wide_img is not None
+    assert wide_img.size == (600, 91)
+
+    # 6. Later beats with failed image downloads reuse earlier working beat visuals (never blank cards)
+    rendered_visuals: list[Image.Image | None] = []
+    orig_overlay = maker._render_overlay_hud
+
+    def capture_overlay(*args, **kwargs):
+        rendered_visuals.append(kwargs["beat_visual"] if "beat_visual" in kwargs else args[4])
+        return orig_overlay(*args, **kwargs)
+
+    fallback_pkg = PostPackage(
+        article=article,
+        post_format="reel",
+        category_tag="VCT DRAMA",
+        headline="Player Joins New Roster",
+        subheadline="Roster move breakdown.",
+        reel_beats=[
+            ReelBeat(on_screen_title="BEAT ONE", narration="First line.", image_url="https://ok.example/1.png"),
+            ReelBeat(on_screen_title="BEAT TWO", narration="Second line.", image_url="https://broken.example/404.png"),
+        ],
+    )
+    ok_img = Image.new("RGB", (600, 400), (50, 120, 220))
+    dummy_wav = tmp_path / "dummy.wav"
+    dummy_wav.write_bytes(b"RIFF")
+
+    def fake_dl(url, referer_url=None):
+        return ok_img if url == "https://ok.example/1.png" else None
+
+    with patch("src.reel_maker._download_visual", side_effect=fake_dl), patch(
+        "src.reel_maker.select_broll_clips", return_value=[]
+    ), patch(
+        "src.reel_maker._synthesize_all_beats_tts",
+        return_value=[(dummy_wav, 1.5), (dummy_wav, 1.5)],
+    ), patch(
+        "src.reel_maker.subprocess.run"
+    ), patch.object(
+        maker, "_render_overlay_hud", side_effect=capture_overlay
+    ):
+        maker.render_reel(fallback_pkg, tmp_path / "fallback_render", layout_mode="gameplay_overlay")
+
+    assert len(rendered_visuals) == 3
+    assert all(v is ok_img for v in rendered_visuals)

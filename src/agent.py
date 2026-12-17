@@ -401,11 +401,12 @@ Rules for each beat in "beats" (5 beats preferred, minimum 4):
 - "on_screen_title": 3-6 punchy words shown big on screen (no quotes).
 - "narration": Crisp natural spoken line (7-16 words). No emojis, no hashtags, no URLs.
 - "article_image_index": integer index from "Article Feature Images Available" matching this beat, or null.
-- "image_query": Exact subject for the top frame of THIS beat if article_image_index is null. Be specific — NEVER write generic queries like "Valorant VCT", "Valorant", or "Valorant news":
-  * If talking about a Valorant agent (e.g. Clove, Jett, Waylay, Tejo, Reyna, Omen), write just the agent name (e.g. "Clove", "Waylay").
-  * If talking about a pro player, streamer, caster, or personality (e.g. TenZ, Kyedae, SicK, Aspas, Tarik, FNS), write ONLY that person's name (e.g. "Kyedae", "TenZ", "SicK").
-  * If talking about an esports team/org or company (e.g. NRG, ENVY, Sentinels, Riot Games), write that org's name (e.g. "NRG", "ENVY", "Sentinels").
-  * If talking about a specific skin bundle, weapon, or map (e.g. Kuronami, Vandal, Ascent), write that exact name.
+- "image_query": Exact subject for the top frame of THIS beat if article_image_index is null.
+  * ONLY use players, agents, teams, maps, or bundles ACTUALLY named in THIS story (never copy unrelated examples like Sentinels or Vandal unless this story is about them).
+  * If talking about a Valorant agent in the story, write just the agent name (e.g. "Clove", "Waylay").
+  * If talking about a pro player, streamer, caster, or personality in the story, write ONLY their name (e.g. "Saadhak", "TenZ", "Kyedae").
+  * If talking about an esports team/org in the story, write that org's name (e.g. "NRG", "YFP", "Team Liquid").
+  * If a beat (like opinion/CTA) doesn't introduce a new entity, reuse the main player, team, or Valorant agent from Beat 1/Beat 2 so we never pull off-topic photos.
 
 Rules for SEO titles, "debate_question", "caption" & "hashtags":
 - "category_tag": 1-2 uppercase words ("MYTH VS FACT", "VALORANT DRAMA", "PATCH NOTES", "VCT DRAMA", "HOT TAKE").
@@ -445,11 +446,13 @@ Return strict JSON:
             )
             if img_url is None:
                 img_url = _find_entity_image_from_text(f"{title} {narration}", used_urls)
-            if img_url is None and idx == 0:
+            if img_url is None:
                 img_url = _find_entity_image_from_text(article.title, used_urls)
             if img_url is None and article.image_url and article.image_url not in used_urls:
                 img_url = article.image_url
                 used_urls.add(article.image_url)
+            if img_url is None:
+                img_url = beats[0].image_url if beats and beats[0].image_url else article.image_url
             beats.append(
                 ReelBeat(
                     on_screen_title=title,
