@@ -27,6 +27,7 @@ logger = logging.getLogger(__name__)
 SCOPES = [
     "https://www.googleapis.com/auth/youtube.upload",
     "https://www.googleapis.com/auth/youtube.readonly",
+    "https://www.googleapis.com/auth/youtube.force-ssl",
 ]
 
 
@@ -374,6 +375,108 @@ class YouTubePublisher:
             studio_url=f"https://studio.youtube.com/video/{video_id}/edit",
             privacy_status=actual_privacy,
         )
+
+    def list_unanswered_comments(self, max_videos: int = 25) -> list[dict]:
+        """Return top-level YouTube comments across channel uploads that the channel hasn't replied to yet."""
+        creds = self._get_credentials()
+        youtube = build("youtube", "v3", credentials=creds)
+        ch_resp = youtube.channels().list(part="contentDetails,snippet", mine=True).execute()
+        ch_items = ch_resp.get("items") or []
+        if not ch_items:
+            return []
+        channel_id = str(ch_items[0]["id"])
+        uploads_id = (ch_items[0].get("contentDetails") or {}).get("relatedPlaylists", {}).get("uploads")
+        if not uploads_id:
+            return []
+
+        pl_resp = youtube.playlistItems().list(
+            part="snippet,contentDetails",
+            playlistId=uploads_id,
+            maxResults=min(50, max(1, max_videos)),
+        ).execute()
+
+        unanswered: list[dict] = []
+        for item in pl_resp.get("items", []):
+            vid = str((item.get("contentDetails") or {}).get("videoId") or "")
+            if not vid:
+                continue
+            vtitle = str((item.get("snippet") or {}).get("title") or "")
+            vdesc = str((item.get("snippet") or {}).get("description") or "")
+            try:
+                ct_resp = youtube.commentThreads().list(
+                    part="snippet,replies",
+                    videoId=vid,
+                    maxResults=100,
+                    textFormat="plainText",
+                ).execute()
+            except Exception as exc:
+                logger.warning("Could not fetch comments for YouTube video %s (%s): %s", vid, vtitle[:40], exc)
+                continue
+
+            for thread in ct_resp.get("items", []):
+                top = (thread.get("snippet") or {}).get("topLevelComment") or {}
+                top_snip = top.get("snippet") or {}
+                top_author_id = str((top_snip.get("authorChannelId") or {}).get("value") or "")
+                if top_author_id == channel_id:
+                    continue
+
+                replies = list((thread.get("replies") or {}).get("comments") or [])
+                total_replies = int((thread.get("snippet") or {}).get("totalReplyCount") or 0)
+                if total_replies > len(replies):
+                    c_resp = youtube.comments().list(
+                        part="snippet",
+                        parentId=str(top.get("id") or thread.get("id")),
+                        maxResults=100,
+                        textFormat="plainText",
+                    ).execute()
+                    replies = list(c_resp.get("items") or replies)
+
+                already_replied = any(
+                    str(((r.get("snippet") or {}).get("authorChannelId") or {}).get("value") or "") == channel_id
+                    for r in replies
+                )
+                if already_replied:
+                    continue
+
+                comment_id = str(top.get("id") or thread.get("id") or "")
+                text = str(top_snip.get("textDisplay") or "").strip()
+                if not (comment_id and text):
+                    continue
+                unanswered.append(
+                    {
+                        "platform": "youtube",
+                        "comment_id": comment_id,
+                        "video_id": vid,
+                        "post_title": vtitle,
+                        "post_context": vdesc[:400],
+                        "author": str(top_snip.get("authorDisplayName") or "viewer"),
+                        "text": text,
+                        "other_replies": [
+                            str((r.get("snippet") or {}).get("textDisplay") or "").strip()
+                            for r in replies
+                            if str((r.get("snippet") or {}).get("textDisplay") or "").strip()
+                        ],
+                    }
+                )
+        return unanswered
+
+    def reply_to_comment(self, parent_comment_id: str, text: str) -> str:
+        """Post a reply under a YouTube top-level comment and return the created reply ID."""
+        clean = " ".join(text.strip().split())
+        if not clean:
+            raise YouTubePublishError("Cannot post empty YouTube comment reply.")
+        creds = self._get_credentials()
+        youtube = build("youtube", "v3", credentials=creds)
+        resp = youtube.comments().insert(
+            part="snippet",
+            body={
+                "snippet": {
+                    "parentId": parent_comment_id,
+                    "textOriginal": clean[:2000],
+                }
+            },
+        ).execute()
+        return str(resp.get("id") or "")
 
 
 if __name__ == "__main__":

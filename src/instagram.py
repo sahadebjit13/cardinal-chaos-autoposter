@@ -159,3 +159,72 @@ class InstagramPublisher:
             raise InstagramPublishError(f"Reel container creation missing id: {created}")
         logger.info("Created Reel container %s (trial=%s)", container_id, trial_strategy)
         return self._publish_container(str(container_id))
+
+    def get_profile_username(self) -> str:
+        """Return the Instagram handle (without @) for the connected IG_USER_ID."""
+        info = self._get(self.ig_user_id, {"fields": "id,username"})
+        return str(info.get("username") or "").lstrip("@").strip().lower()
+
+    def _is_own_comment(self, comment_obj: dict[str, Any], my_username: str) -> bool:
+        from_obj = comment_obj.get("from") or {}
+        from_id = str(from_obj.get("id") or "").strip()
+        from_user = str(from_obj.get("username") or comment_obj.get("username") or "").lstrip("@").strip().lower()
+        return (bool(from_id) and from_id == self.ig_user_id) or (bool(my_username) and from_user == my_username)
+
+    def list_unanswered_comments(self, max_media: int = 25) -> list[dict[str, Any]]:
+        """List recent Instagram comments across media that this account has not replied to yet."""
+        my_username = self.get_profile_username()
+        media_resp = self._get(
+            f"{self.ig_user_id}/media",
+            {"fields": "id,permalink,caption,comments_count,timestamp", "limit": min(50, max(1, max_media))},
+        )
+        unanswered: list[dict[str, Any]] = []
+        for item in media_resp.get("data", []):
+            if not item.get("comments_count"):
+                continue
+            media_id = str(item.get("id") or "")
+            permalink = str(item.get("permalink") or "")
+            caption = str(item.get("caption") or "")
+            c_resp = self._get(
+                f"{media_id}/comments",
+                {"fields": "id,text,username,from{id,username},timestamp,replies{id,text,username,from{id,username},timestamp}"},
+            )
+            for comment in c_resp.get("data", []):
+                if self._is_own_comment(comment, my_username):
+                    continue
+                replies = (comment.get("replies") or {}).get("data") or []
+                if any(self._is_own_comment(rep, my_username) for rep in replies):
+                    continue
+                cid = str(comment.get("id") or "")
+                text = str(comment.get("text") or "").strip()
+                if not (cid and text):
+                    continue
+                from_obj = comment.get("from") or {}
+                author = str(from_obj.get("username") or comment.get("username") or "viewer")
+                unanswered.append(
+                    {
+                        "platform": "instagram",
+                        "comment_id": cid,
+                        "media_id": media_id,
+                        "permalink": permalink,
+                        "post_title": caption.splitlines()[0][:120] if caption else permalink,
+                        "post_context": caption[:400],
+                        "author": author,
+                        "text": text,
+                        "other_replies": [
+                            str(r.get("text") or "").strip() for r in replies if str(r.get("text") or "").strip()
+                        ],
+                    }
+                )
+        return unanswered
+
+    def reply_to_comment(self, comment_id: str, message: str) -> str:
+        """Reply to an Instagram comment (requires instagram_manage_comments permission)."""
+        clean = " ".join(message.strip().split())
+        if not clean:
+            raise InstagramPublishError("Cannot post empty Instagram comment reply.")
+        created = self._post(f"{comment_id}/replies", {"message": clean[:1000]})
+        reply_id = created.get("id")
+        if not reply_id:
+            raise InstagramPublishError(f"Instagram comment reply missing id: {created}")
+        return str(reply_id)

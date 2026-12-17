@@ -594,3 +594,104 @@ def test_youtube_metadata_and_data_api_v3_upload(tmp_path: Path):
     assert "refreshed" in token_file.read_text(encoding="utf-8")
     assert res_local.video_id == "yt_local_456"
     assert res_local.privacy_status == "private"
+
+
+def test_youtube_and_instagram_comment_replies():
+    # YouTube: skips threads we authored or already replied to
+    yt_pub = YouTubePublisher(
+        YouTubeConfig(),
+        client_id="cid",
+        client_secret="csec",
+        refresh_token="rtok",
+    )
+    fake_creds = MagicMock(valid=True, expired=False)
+    fake_yt = MagicMock()
+    fake_yt.channels.return_value.list.return_value.execute.return_value = {
+        "items": [{"id": "UC_ME", "contentDetails": {"relatedPlaylists": {"uploads": "UU_ME"}}}]
+    }
+    fake_yt.playlistItems.return_value.list.return_value.execute.return_value = {
+        "items": [{"contentDetails": {"videoId": "vid1"}, "snippet": {"title": "Patch Notes", "description": "Clove"}}]
+    }
+    fake_yt.commentThreads.return_value.list.return_value.execute.return_value = {
+        "items": [
+            {
+                "id": "th_unanswered",
+                "snippet": {
+                    "totalReplyCount": 0,
+                    "topLevelComment": {
+                        "id": "yt_c1",
+                        "snippet": {
+                            "authorChannelId": {"value": "UC_VIEWER"},
+                            "authorDisplayName": "ViewerOne",
+                            "textDisplay": "Nerf Clove already!",
+                        },
+                    },
+                },
+            },
+            {
+                "id": "th_already_replied",
+                "snippet": {
+                    "totalReplyCount": 1,
+                    "topLevelComment": {
+                        "id": "yt_c2",
+                        "snippet": {
+                            "authorChannelId": {"value": "UC_VIEWER2"},
+                            "authorDisplayName": "ViewerTwo",
+                            "textDisplay": "Nice vid",
+                        },
+                    },
+                },
+                "replies": {
+                    "comments": [{"snippet": {"authorChannelId": {"value": "UC_ME"}, "textDisplay": "Thanks!"}}]
+                },
+            },
+        ]
+    }
+    fake_yt.comments.return_value.insert.return_value.execute.return_value = {"id": "yt_rep_1"}
+
+    with patch("src.youtube.Credentials", return_value=fake_creds), patch("src.youtube.build", return_value=fake_yt):
+        pending_yt = yt_pub.list_unanswered_comments()
+        assert len(pending_yt) == 1
+        assert pending_yt[0]["comment_id"] == "yt_c1"
+        rep_id = yt_pub.reply_to_comment("yt_c1", "Haha Clove mains won't like that!")
+        assert rep_id == "yt_rep_1"
+        assert fake_yt.comments.return_value.insert.call_args.kwargs["body"]["snippet"]["parentId"] == "yt_c1"
+
+    # Instagram: skips comments already replied to by @cardinalchaos.gg
+    ig_pub = InstagramPublisher(InstagramConfig(), ig_user_id="178414000", access_token="EAAtest")
+    with patch.object(ig_pub, "_get") as mock_get, patch.object(ig_pub, "_post") as mock_post:
+        mock_get.side_effect = [
+            {"id": "178414000", "username": "cardinalchaos.gg"},
+            {
+                "data": [
+                    {
+                        "id": "ig_m1",
+                        "permalink": "https://www.instagram.com/reel/abc/",
+                        "caption": "Riot banned 2.5M accounts",
+                        "comments_count": 2,
+                    }
+                ]
+            },
+            {
+                "data": [
+                    {
+                        "id": "ig_c1",
+                        "text": "Need to ban 2.5M more",
+                        "from": {"id": "999", "username": "fan1"},
+                        "replies": {"data": []},
+                    },
+                    {
+                        "id": "ig_c2",
+                        "text": "Already answered",
+                        "from": {"id": "888", "username": "fan2"},
+                        "replies": {"data": [{"id": "ig_r0", "text": "Facts", "from": {"id": "178414000", "username": "cardinalchaos.gg"}}]},
+                    },
+                ]
+            },
+        ]
+        mock_post.return_value = {"id": "ig_rep_1"}
+        pending_ig = ig_pub.list_unanswered_comments()
+        assert len(pending_ig) == 1
+        assert pending_ig[0]["comment_id"] == "ig_c1"
+        assert ig_pub.reply_to_comment("ig_c1", "True, ranked would feel way cleaner.") == "ig_rep_1"
+        assert mock_post.call_args.args == ("ig_c1/replies", {"message": "True, ranked would feel way cleaner."})

@@ -463,6 +463,58 @@ Return strict JSON matching:
             hashtags=[str(t).strip() for t in (data.get("hashtags") or [])],
         )
 
+    def draft_comment_replies(self, comments: list[dict]) -> dict[str, str]:
+        """Draft short, natural creator replies keyed by comment_id."""
+        if not comments:
+            return {}
+
+        replies_by_id: dict[str, str] = {}
+        chunk_size = 15
+        for start in range(0, len(comments), chunk_size):
+            batch = comments[start : start + chunk_size]
+            items_json = json.dumps(
+                [
+                    {
+                        "comment_id": str(c["comment_id"]),
+                        "platform": c.get("platform", ""),
+                        "post_title": c.get("post_title", ""),
+                        "post_context": str(c.get("post_context", ""))[:260],
+                        "author": c.get("author", "viewer"),
+                        "comment_text": c.get("text", ""),
+                        "existing_other_replies": c.get("other_replies", [])[:2],
+                    }
+                    for c in batch
+                ],
+                indent=2,
+            )
+            prompt = f"""You run the gaming Shorts/Reels channel {self.brand_config.name} ({self.brand_config.handle}), covering Valorant drama, VCT roster moves, patches, and competitive FPS news.
+
+Write a natural, genuine reply from the creator account to EVERY comment below.
+
+Rules:
+- Keep every reply short (6-20 words), casual, like a real Valorant player/creator replying in comments.
+- Match the vibe: banter back on memes/jokes (e.g. Clove/Chamber nerfs), discuss VCT roster takes (nAts, Team Liquid, Fnatic, minny/marteen), answer honest questions directly, appreciate hype/compliments.
+- If a comment discusses real-world serious/sensitive topics (legal/safety threats like SicK/Kyedae), stay respectful, calm, and factual—never joke.
+- Avoid generic bot replies ("Thanks for sharing!", "Interesting point!") and never invent fake patch notes. If a user asks about something not mentioned (e.g. Neon nerfs on a Vanguard ban video), acknowledge politely or mention the video was on Vanguard bans unless noted.
+- If a viewer isn't speaking English, match their language naturally.
+
+Comments:
+{items_json}
+
+Return strict JSON:
+{{
+  "replies": [
+    {{"comment_id": "STRING", "reply": "STRING"}}
+  ]
+}}"""
+            data = self._call_json(prompt)
+            for item in data.get("replies") or []:
+                cid = str(item.get("comment_id") or "").strip()
+                rep = " ".join(str(item.get("reply") or "").strip().split())
+                if cid and rep:
+                    replies_by_id[cid] = rep
+        return replies_by_id
+
 
 def build_mock_package(
     article: NewsArticle,
