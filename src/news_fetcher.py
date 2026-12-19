@@ -166,7 +166,10 @@ def fetch_og_image(article_url: str, timeout: int = 12) -> str | None:
         ]:
             tag = soup.find("meta", attrs={attr_key: attr_val})
             if tag and tag.get("content"):
-                return urljoin(base_url, str(tag["content"]).strip())
+                candidate = urljoin(base_url, str(tag["content"]).strip())
+                if "googleusercontent.com" in candidate.lower() and "=s0-w" in candidate.lower():
+                    continue
+                return candidate
     except Exception as exc:
         logger.debug("Could not fetch og:image from %s: %s", target_url, exc)
     return None
@@ -185,6 +188,13 @@ def _is_usable_article_image(url: str, width_attr: str | None = None, height_att
         return False
     if any(pat in lower for pat in _IGNORED_IMAGE_PATTERNS):
         return False
+    if "googleusercontent.com" in lower and "=s0-w" in lower:
+        return False
+    size_match = re.search(r"-(\d{2,4})x(\d{2,4})\.(?:jpg|jpeg|png|webp)(?:\?|$)", lower)
+    if size_match:
+        w, h = int(size_match.group(1)), int(size_match.group(2))
+        if w < 320 or h < 180:
+            return False
     for raw_dim in (width_attr, height_attr):
         if raw_dim and raw_dim.isdigit() and int(raw_dim) < 220:
             return False
@@ -340,7 +350,20 @@ def _ascii_fold(text: str) -> str:
     return unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode("ascii")
 
 
-def _search_wikipedia_image(query: str, exclude_urls: set[str] | None = None, timeout: int = 10) -> str | None:
+_WIKIPEDIA_GAMING_KEYWORDS = (
+    "valorant", "riot games", "esports", "esport", "video game", "first-person shooter",
+    "tactical shooter", "streamer", "twitch", "youtube", "youtuber", "gamer", "player",
+    "team", "league of legends", "counter-strike", "fps", "overwatch", "fortnite",
+    "apex legends", "gaming", "tournament",
+)
+
+
+def _search_wikipedia_image(
+    query: str,
+    exclude_urls: set[str] | None = None,
+    require_gaming: bool = False,
+    timeout: int = 10,
+) -> str | None:
     exclude = exclude_urls or set()
     # Search exact query first so game/esports context ("Valorant", "VCT") is preserved on Wikipedia
     candidates = [query]
@@ -359,9 +382,12 @@ def _search_wikipedia_image(query: str, exclude_urls: set[str] | None = None, ti
                     "generator": "search",
                     "gsrsearch": search_q,
                     "gsrlimit": 3,
-                    "prop": "pageimages",
+                    "prop": "pageimages|extracts",
                     "piprop": "thumbnail|original",
                     "pithumbsize": 1200,
+                    "exintro": 1,
+                    "exsentences": 3,
+                    "explaintext": 1,
                     "format": "json",
                 },
                 headers={"User-Agent": "CardinalChaosAutoposter/1.0 (https://github.com)"},
@@ -376,6 +402,11 @@ def _search_wikipedia_image(query: str, exclude_urls: set[str] | None = None, ti
                 title_tokens = set(re.findall(r"[a-z0-9]+", page_title))
                 if q_tokens and not q_tokens.issubset(title_tokens):
                     continue
+                if require_gaming:
+                    extract = str(page.get("extract") or "").lower()
+                    haystack = f"{page_title} {extract}"
+                    if not any(kw in haystack for kw in _WIKIPEDIA_GAMING_KEYWORDS):
+                        continue
                 thumb = (page.get("thumbnail") or {}).get("source")
                 orig = (page.get("original") or {}).get("source")
                 candidate = thumb or orig
@@ -580,9 +611,12 @@ def _search_valorant_image(
     if include_maps:
         for gmap in _get_valorant_endpoint("maps"):
             name = str(gmap.get("displayName", "")).lower()
-            img = gmap.get("splash") or gmap.get("listViewIcon")
-            if name and len(name) > 3 and img and str(img) not in exclude and _matches_phrase(name, q_lower):
-                return str(img)
+            if not (name and len(name) > 3 and _matches_phrase(name, q_lower)):
+                continue
+            for field_name in ("splash", "stylizedBackgroundImage", "premierBackgroundImage", "listViewIconTall"):
+                img = gmap.get(field_name)
+                if img and str(img) not in exclude:
+                    return str(img)
 
     return None
 
@@ -591,18 +625,19 @@ def search_feature_image(
     query: str,
     exclude_urls: set[str] | None = None,
     allow_steam: bool = True,
+    require_gaming: bool = True,
 ) -> str | None:
-    """Find a topic-specific image: Valorant agent/bundle/weapon -> Liquipedia pro/org -> Wikipedia -> Map/Steam/Commons."""
+    """Find a topic-specific image: Valorant assets -> Liquipedia pro/org -> Valorant maps -> gaming Wikipedia -> Steam."""
     cleaned = " ".join(query.strip().split())
     if not cleaned:
         return None
+    commons_allowed = any(k in cleaned.lower() for k in ("valorant", "vct", "riot", "esports"))
     return (
-        _search_valorant_image(cleaned, exclude_urls=exclude_urls, include_maps=False)
+        _search_valorant_image(cleaned, exclude_urls=exclude_urls, include_maps=True)
         or _search_liquipedia_image(cleaned, exclude_urls=exclude_urls)
-        or _search_wikipedia_image(cleaned, exclude_urls=exclude_urls)
-        or _search_valorant_image(cleaned, exclude_urls=exclude_urls, include_maps=True)
+        or _search_wikipedia_image(cleaned, exclude_urls=exclude_urls, require_gaming=require_gaming)
         or (_search_steam_image(cleaned) if allow_steam else None)
-        or _search_wikimedia_commons_image(cleaned, exclude_urls=exclude_urls)
+        or (_search_wikimedia_commons_image(cleaned, exclude_urls=exclude_urls) if commons_allowed else None)
     )
 
 

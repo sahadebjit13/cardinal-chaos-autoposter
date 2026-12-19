@@ -25,12 +25,15 @@ from src.instagram import InstagramPublisher
 from src.longform_recap import THUMB_H, THUMB_W, render_weekly_thumbnail
 from src.news_fetcher import (
     NewsArticle,
+    _is_usable_article_image,
     _search_liquipedia_image,
     _search_valorant_image,
+    _search_wikipedia_image,
     _steam_title_matches,
     fetch_article_details,
     fetch_recent_news,
     resolve_article_url,
+    search_feature_image,
 )
 from src.reel_maker import (
     REEL_H,
@@ -367,6 +370,48 @@ def test_valorant_visual_lookup_matches_agent_and_skips_generic_maps(monkeypatch
     # Word boundaries prevent false agent hits ("moment" != "Omen") and generic "Valorant VCT" must not return Ascent
     assert _search_valorant_image("A massive moment for TenZ") is None
     assert _search_valorant_image("Valorant VCT roster drama") is None
+
+    # Map lookup cycles splash -> stylizedBackgroundImage so Pearl/Sunset don't fall back to Wikipedia pearls/sunsets
+    monkeypatch.setattr(
+        "src.news_fetcher._get_valorant_endpoint",
+        lambda ep: (
+            [
+                {
+                    "displayName": "Pearl",
+                    "splash": "https://media.valorant-api.com/maps/pearl/splash.png",
+                    "stylizedBackgroundImage": "https://media.valorant-api.com/maps/pearl/stylized.png",
+                }
+            ]
+            if ep == "maps"
+            else []
+        ),
+    )
+    monkeypatch.setattr("src.news_fetcher._search_liquipedia_image", lambda *a, **kw: None)
+    p1 = search_feature_image("Pearl", allow_steam=False)
+    p2 = search_feature_image("Pearl", exclude_urls={p1}, allow_steam=False)
+    assert p1 == "https://media.valorant-api.com/maps/pearl/splash.png"
+    assert p2 == "https://media.valorant-api.com/maps/pearl/stylized.png"
+
+    # Tiny sidebar thumbnails are filtered, and non-gaming Wikipedia results are blocked
+    assert not _is_usable_article_image("https://site.com/wp-content/uploads/other-150x84.webp")
+    assert _is_usable_article_image("https://site.com/wp-content/uploads/pearl-1068x601.webp")
+    with patch("src.news_fetcher.requests.get") as mock_get:
+        mock_get.return_value = MagicMock(
+            json=lambda: {
+                "query": {
+                    "pages": {
+                        "1": {
+                            "index": 1,
+                            "title": "Attack on Pearl Harbor",
+                            "extract": "Military strike by the Imperial Japanese Navy in 1941.",
+                            "thumbnail": {"source": "https://upload.wikimedia.org/pearl_harbor.jpg"},
+                        }
+                    }
+                }
+            },
+            raise_for_status=MagicMock(),
+        )
+        assert _search_wikipedia_image("Pearl Harbor", require_gaming=True) is None
 
 
 def test_liquipedia_and_entity_photo_lookup(monkeypatch):

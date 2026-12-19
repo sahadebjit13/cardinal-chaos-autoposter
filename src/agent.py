@@ -249,6 +249,7 @@ Return strict JSON:
         article_images: list,
         used_urls: set[str],
         fallback_query: str = "",
+        allow_steam: bool = True,
     ) -> str | None:
         raw_idx = raw_item.get("article_image_index")
         if isinstance(raw_idx, int) and 0 <= raw_idx < len(article_images):
@@ -259,7 +260,7 @@ Return strict JSON:
 
         query = str(raw_item.get("image_query") or "").strip() or fallback_query
         if query:
-            found = search_feature_image(query, exclude_urls=used_urls)
+            found = search_feature_image(query, exclude_urls=used_urls, allow_steam=allow_steam, require_gaming=True)
             if found and found not in used_urls:
                 used_urls.add(found)
                 return found
@@ -362,9 +363,17 @@ Return strict JSON:
         """Create a 4-5 beat viral short-form Reel script + SEO caption with rotating series angle."""
         details = fetch_article_details(article.url, hero_image_url=article.image_url)
         context = details.text or article.summary or article.title
+        is_valorant_story = any(
+            k in f"{article.title} {article.source} {context[:400]}".lower()
+            for k in ("valorant", "vct", "riot")
+        )
 
         if not article.image_url:
-            article.image_url = details.images[0].url if details.images else search_feature_image(article.title)
+            article.image_url = (
+                details.images[0].url
+                if details.images
+                else search_feature_image(article.title, allow_steam=not is_valorant_story, require_gaming=True)
+            )
 
         images_section = (
             "\n".join(
@@ -450,6 +459,7 @@ Return strict JSON:
                 raw_beat,
                 details.images,
                 used_urls,
+                allow_steam=not is_valorant_story,
             )
             if img_url is None:
                 img_url = _find_entity_image_from_text(narration, used_urls)
